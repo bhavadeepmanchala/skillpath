@@ -1,22 +1,21 @@
 "use client"
 
 import React, { useEffect, useState, useCallback, useMemo, useRef } from "react"
+import { motion, AnimatePresence } from "motion/react"
 import {
   CheckCircle2,
-  Circle,
   RotateCcw,
-  BookOpen,
   ChevronRight,
-  TrendingUp,
-  Layers,
-  Info,
   Check,
+  Sparkles,
 } from "lucide-react"
 
 import {
   PageHeader,
-  SectionCard,
-  DataBadge,
+  FindingHeadline,
+  SectionHeader,
+  SourceCaption,
+  SectionRule,
   LowSampleBadge,
   DeltaBadge,
   SelectField,
@@ -25,7 +24,11 @@ import {
   EmptyState,
   Skeleton,
   TableSkeleton,
-  ProgressBar,
+  ReadinessRing,
+  MilestoneBanner,
+  LearningPathTimeline,
+  HonestyNote,
+  usePrefersReducedMotion,
 } from "@/components/ui-kit"
 
 import {
@@ -44,11 +47,22 @@ import {
   SkillDemandItem,
 } from "@/lib/demand-api"
 
-const STORAGE_ROLE_KEY = "skillpath.student.targetRoleId"
-const getSkillStorageKey = (roleId: number | string) =>
-  `skillpath.student.skills.${roleId}`
+import {
+  STUDENT_TARGET_ROLE_STORAGE_KEY,
+  TOUCH_PREVIEW_HOLD_MS,
+  getStudentRoleTicksStorageKey,
+  computeReadinessMetrics,
+  computeWhatIfGainPts,
+  groupLearningPath,
+  updateMilestonesOnUserChange,
+  createHoverIntentController,
+  buildStudentReadinessSentence,
+  type HoverIntentController,
+} from "@/lib/student"
 
 export default function CareerNavigatorPage() {
+  const reducedMotion = usePrefersReducedMotion()
+
   // ---------------------------------------------------------------------------
   // 1. Roles & Target Role State
   // ---------------------------------------------------------------------------
@@ -66,8 +80,29 @@ export default function CareerNavigatorPage() {
   const [skillsLoading, setSkillsLoading] = useState(true)
   const [skillsError, setSkillsError] = useState<string | null>(null)
 
-  // Ticked skill IDs for the current role
+  // Ticked skill IDs + What-If hover/touch preview + Milestone toast state
   const [tickedSkillIds, setTickedSkillIds] = useState<number[]>([])
+  const [previewSkillId, setPreviewSkillId] = useState<number | null>(null)
+  const [activeMilestone, setActiveMilestone] = useState<number | null>(null)
+  const celebratedMilestonesRef = useRef<Set<number>>(new Set())
+
+  // Hover-intent controller (60 ms enter, 150 ms group leave) & touch long-press refs
+  const hoverCtrlRef = useRef<HoverIntentController | null>(null)
+  const touchTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const longPressConsumedSkillRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const ctrl = createHoverIntentController((id) => setPreviewSkillId(id))
+    hoverCtrlRef.current = ctrl
+    return () => {
+      ctrl.dispose()
+      hoverCtrlRef.current = null
+      if (touchTimerRef.current !== null) {
+        clearTimeout(touchTimerRef.current)
+        touchTimerRef.current = null
+      }
+    }
+  }, [])
 
   // ---------------------------------------------------------------------------
   // 3. Courses & Alignments State
@@ -80,7 +115,6 @@ export default function CareerNavigatorPage() {
   const [alignmentsLoading, setAlignmentsLoading] = useState(false)
   const [alignmentsError, setAlignmentsError] = useState<string | null>(null)
 
-  // In-memory cache for role course alignments: key = roleId string
   const [alignmentCache, setAlignmentCache] = useState<
     Record<string, CourseAlignmentResponse[]>
   >({})
@@ -92,10 +126,25 @@ export default function CareerNavigatorPage() {
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
 
   // ---------------------------------------------------------------------------
-  // 4. Client Hydration & Initial Data Loading
+  // 4. Client Hydration, Palette Event Sync, & Initial Data Loading
   // ---------------------------------------------------------------------------
   useEffect(() => {
     setIsClientHydrated(true)
+  }, [])
+
+  useEffect(() => {
+    const handleRoleEvent = (e: Event) => {
+      const detail = (e as CustomEvent<{ roleId?: string }>).detail
+      if (detail?.roleId) {
+        setSelectedRoleId(detail.roleId)
+        setActiveMilestone(null)
+        celebratedMilestonesRef.current = new Set()
+        hoverCtrlRef.current?.clearNow()
+      }
+    }
+    window.addEventListener("skillpath:student-role-updated", handleRoleEvent)
+    return () =>
+      window.removeEventListener("skillpath:student-role-updated", handleRoleEvent)
   }, [])
 
   const loadRolesAndCourses = useCallback(async () => {
@@ -116,10 +165,9 @@ export default function CareerNavigatorPage() {
       setRoles(sortedRoles)
       setCourses(fetchedCourses)
 
-      // Resolve initial role from localStorage (if valid) or first role
       let initialRoleId = ""
       try {
-        const savedRole = localStorage.getItem(STORAGE_ROLE_KEY)
+        const savedRole = localStorage.getItem(STUDENT_TARGET_ROLE_STORAGE_KEY)
         if (savedRole && sortedRoles.some((r) => String(r.id) === savedRole)) {
           initialRoleId = savedRole
         }
@@ -146,18 +194,20 @@ export default function CareerNavigatorPage() {
   }, [loadRolesAndCourses])
 
   // ---------------------------------------------------------------------------
-  // 5. Handle Role Selection Change & Storage Sync
+  // 5. Handle Role Selection Change & Per-Role Storage Sync
   // ---------------------------------------------------------------------------
   const handleRoleChange = useCallback((newRoleId: string) => {
     setSelectedRoleId(newRoleId)
+    setActiveMilestone(null)
+    celebratedMilestonesRef.current = new Set()
+    hoverCtrlRef.current?.clearNow()
     try {
-      localStorage.setItem(STORAGE_ROLE_KEY, newRoleId)
+      localStorage.setItem(STUDENT_TARGET_ROLE_STORAGE_KEY, newRoleId)
     } catch {
       // localStorage write error ignored
     }
   }, [])
 
-  // Read saved ticks whenever selectedRoleId or client hydration changes
   useEffect(() => {
     if (!isClientHydrated || !selectedRoleId) {
       setTickedSkillIds([])
@@ -165,7 +215,7 @@ export default function CareerNavigatorPage() {
     }
 
     try {
-      const raw = localStorage.getItem(getSkillStorageKey(selectedRoleId))
+      const raw = localStorage.getItem(getStudentRoleTicksStorageKey(selectedRoleId))
       if (raw) {
         const parsed = JSON.parse(raw)
         if (Array.isArray(parsed)) {
@@ -179,14 +229,13 @@ export default function CareerNavigatorPage() {
     setTickedSkillIds([])
   }, [selectedRoleId, isClientHydrated])
 
-  // Save ticks to localStorage whenever tickedSkillIds change
   const saveTicks = useCallback(
     (roleId: string, nextTicks: number[]) => {
       setTickedSkillIds(nextTicks)
       if (!isClientHydrated || !roleId) return
       try {
         localStorage.setItem(
-          getSkillStorageKey(roleId),
+          getStudentRoleTicksStorageKey(roleId),
           JSON.stringify(nextTicks)
         )
       } catch {
@@ -196,19 +245,11 @@ export default function CareerNavigatorPage() {
     [isClientHydrated]
   )
 
-  const toggleSkillTick = useCallback(
-    (skillId: number) => {
-      if (!selectedRoleId) return
-      const next = tickedSkillIds.includes(skillId)
-        ? tickedSkillIds.filter((id) => id !== skillId)
-        : [...tickedSkillIds, skillId]
-      saveTicks(selectedRoleId, next)
-    },
-    [selectedRoleId, tickedSkillIds, saveTicks]
-  )
-
   const clearTicks = useCallback(() => {
     if (!selectedRoleId) return
+    setActiveMilestone(null)
+    celebratedMilestonesRef.current = new Set()
+    hoverCtrlRef.current?.clearNow()
     saveTicks(selectedRoleId, [])
   }, [selectedRoleId, saveTicks])
 
@@ -240,14 +281,13 @@ export default function CareerNavigatorPage() {
   }, [loadSkillsAndTrends])
 
   // ---------------------------------------------------------------------------
-  // 7. Fetch Course Alignments for Selected Role (Parallel)
+  // 7. Fetch Course Alignments for Selected Role (Parallel, non-blocking to Hero)
   // ---------------------------------------------------------------------------
   const loadAlignmentsForRole = useCallback(async () => {
     if (!selectedRoleId || courses.length === 0) return
 
     activeAlignmentRoleRef.current = selectedRoleId
 
-    // Check cache
     if (alignmentCache[selectedRoleId]) {
       setAlignments(alignmentCache[selectedRoleId])
       setAlignmentsLoading(false)
@@ -269,7 +309,6 @@ export default function CareerNavigatorPage() {
         )
       )
 
-      // Guard against stale responses if role changed mid-flight
       if (activeAlignmentRoleRef.current !== selectedRoleId) {
         return
       }
@@ -292,7 +331,7 @@ export default function CareerNavigatorPage() {
   }, [loadAlignmentsForRole])
 
   // ---------------------------------------------------------------------------
-  // 8. Trends Mapping and Low-Sample Matching
+  // 8. Trends Mapping and Top 15 Readiness Calculations
   // ---------------------------------------------------------------------------
   const trendMap = useMemo(() => {
     const map = new Map<string, SkillTrendItem>()
@@ -323,56 +362,106 @@ export default function CareerNavigatorPage() {
     [trendMap]
   )
 
-  // Top 15 skills
   const top15Skills = useMemo(() => skills.slice(0, 15), [skills])
 
-  // ---------------------------------------------------------------------------
-  // 9. Readiness Metric Calculation
-  // ---------------------------------------------------------------------------
-  const { readinessPct, tickedCount, totalCount, totalShare, tickedShare } =
-    useMemo(() => {
-      const totalCount = top15Skills.length
-      const totalShare = top15Skills.reduce((sum, s) => sum + s.share, 0)
+  const {
+    readinessPct,
+    coveredSkills: haveSkills,
+    missingSkills: stillToLearnSkills,
+    coveredCount: tickedCount,
+    totalCount,
+    tickedShare,
+    totalShare,
+  } = useMemo(
+    () => computeReadinessMetrics(top15Skills, tickedSkillIds),
+    [top15Skills, tickedSkillIds]
+  )
 
-      const tickedSkills = top15Skills.filter((s) =>
-        tickedSkillIds.includes(s.skillId)
-      )
-      const tickedCount = tickedSkills.length
-      const tickedShare = tickedSkills.reduce((sum, s) => sum + s.share, 0)
+  // Toggle tick + milestone update (both upward trigger AND downward dismiss + re-arm)
+  const toggleSkillTick = useCallback(
+    (skillId: number) => {
+      if (!selectedRoleId) return
+      const isCurrentlyTicked = tickedSkillIds.includes(skillId)
+      const next = isCurrentlyTicked
+        ? tickedSkillIds.filter((id) => id !== skillId)
+        : [...tickedSkillIds, skillId]
 
-      const readinessPct =
-        totalShare > 0 ? (tickedShare / totalShare) * 100 : 0
-
-      return {
-        readinessPct,
-        tickedCount,
-        totalCount,
-        totalShare,
-        tickedShare,
+      if (top15Skills.length > 0) {
+        const nextMetrics = computeReadinessMetrics(top15Skills, next)
+        const updated = updateMilestonesOnUserChange({
+          prevPct: readinessPct,
+          nextPct: nextMetrics.readinessPct,
+          activeMilestone,
+          celebrated: celebratedMilestonesRef.current,
+        })
+        celebratedMilestonesRef.current = updated.nextCelebrated
+        setActiveMilestone(updated.activeMilestone)
       }
-    }, [top15Skills, tickedSkillIds])
 
-  // ---------------------------------------------------------------------------
-  // 10. Roadmap: What to Learn Next (Unticked skills sorted by share desc)
-  // ---------------------------------------------------------------------------
-  const untickedSkills = useMemo(() => {
-    const unticked = top15Skills.filter(
-      (s) => !tickedSkillIds.includes(s.skillId)
-    )
-    return [...unticked].sort((a, b) => {
-      if (b.share !== a.share) return b.share - a.share
-      return a.name.localeCompare(b.name)
-    })
-  }, [top15Skills, tickedSkillIds])
+      if (previewSkillId === skillId) {
+        hoverCtrlRef.current?.clearNow()
+      }
+      saveTicks(selectedRoleId, next)
+    },
+    [
+      selectedRoleId,
+      tickedSkillIds,
+      top15Skills,
+      readinessPct,
+      activeMilestone,
+      previewSkillId,
+      saveTicks,
+    ]
+  )
 
-  // Unticked skill IDs set for matching courses
-  const untickedSkillIdsSet = useMemo(() => {
-    return new Set(untickedSkills.map((s) => s.skillId))
-  }, [untickedSkills])
+  // Touch long-press helpers (450 ms hold previews what-if without toggling)
+  const cancelTouchHold = useCallback(() => {
+    if (touchTimerRef.current !== null) {
+      clearTimeout(touchTimerRef.current)
+      touchTimerRef.current = null
+    }
+  }, [])
 
-  // ---------------------------------------------------------------------------
-  // 11. Courses Linked to This Role
-  // ---------------------------------------------------------------------------
+  const handleChipPointerDown = useCallback(
+    (e: React.PointerEvent, skillId: number) => {
+      if (e.pointerType !== "touch") return
+      cancelTouchHold()
+      longPressConsumedSkillRef.current = null
+      touchTimerRef.current = setTimeout(() => {
+        touchTimerRef.current = null
+        longPressConsumedSkillRef.current = skillId
+        hoverCtrlRef.current?.focusChip(skillId)
+      }, TOUCH_PREVIEW_HOLD_MS)
+    },
+    [cancelTouchHold]
+  )
+
+  const handleChipClick = useCallback(
+    (skillId: number) => {
+      if (longPressConsumedSkillRef.current === skillId) {
+        longPressConsumedSkillRef.current = null
+        return
+      }
+      toggleSkillTick(skillId)
+    },
+    [toggleSkillTick]
+  )
+
+  const learningPathStops = useMemo(
+    () => groupLearningPath(stillToLearnSkills),
+    [stillToLearnSkills]
+  )
+
+  const untickedSkillIdsSet = useMemo(
+    () => new Set(stillToLearnSkills.map((s) => s.skillId)),
+    [stillToLearnSkills]
+  )
+
+  const tickedSkillIdsSet = useMemo(
+    () => new Set(haveSkills.map((s) => s.skillId)),
+    [haveSkills]
+  )
+
   const linkedCourseAlignments = useMemo(() => {
     const filtered = alignments.filter((a) => a.roleLinkedToCourse === true)
     return [...filtered].sort(
@@ -380,7 +469,6 @@ export default function CareerNavigatorPage() {
     )
   }, [alignments])
 
-  // Find course item details by id
   const courseDetailsMap = useMemo(() => {
     const map = new Map<number, CourseItem>()
     for (const c of courses) {
@@ -394,12 +482,10 @@ export default function CareerNavigatorPage() {
     return courseDetailsMap.get(selectedAlignment.courseId) || null
   }, [selectedAlignment, courseDetailsMap])
 
-  // Current selected role object
   const currentRole = useMemo(() => {
     return roles.find((r) => String(r.id) === selectedRoleId)
   }, [roles, selectedRoleId])
 
-  // Role options for SelectField
   const roleSelectOptions = useMemo(() => {
     return roles.map((r) => ({
       label: r.name,
@@ -407,265 +493,255 @@ export default function CareerNavigatorPage() {
     }))
   }, [roles])
 
+  const readinessSentence = useMemo(
+    () =>
+      buildStudentReadinessSentence({
+        readinessPct,
+        roleName: currentRole?.name,
+        coveredCount: tickedCount,
+        totalCount,
+      }),
+    [readinessPct, currentRole?.name, tickedCount, totalCount]
+  )
+
+  const previewSkill = useMemo(() => {
+    if (previewSkillId == null) return null
+    return stillToLearnSkills.find((s) => s.skillId === previewSkillId) || null
+  }, [previewSkillId, stillToLearnSkills])
+
+  const previewGainPts = useMemo(() => {
+    if (!previewSkill) return 0
+    return computeWhatIfGainPts(top15Skills, tickedSkillIds, previewSkill.skillId)
+  }, [previewSkill, top15Skills, tickedSkillIds])
+
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12 animate-page-enter">
-      {/* Header with Title and Synthetic Data Badge */}
+    <div className="space-y-6 pb-12 animate-page-enter">
+      {/* Header: masthead & SourceCaption already carry Synthetic data once */}
       <PageHeader
         title="Career Navigator"
-        description="Explore live employer demand for your target role, track your skill readiness, and find courses that close your gaps. All data is synthetic."
-        showSyntheticBadge={true}
+        standfirst="Pick your target role, tap the skills you already know, and see how close you are to employer demand."
+        showSyntheticBadge={false}
       />
 
-      {/* Honesty Note */}
-      <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-3 text-xs text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-300 flex items-start gap-2.5">
-        <Info className="h-4 w-4 shrink-0 mt-0.5 text-sky-600 dark:text-sky-400" />
-        <div className="space-y-0.5">
-          <p className="font-medium">
-            Your ticks are saved in this browser only (demo, no accounts).
-            Clearing browser data erases them.
-          </p>
-          <p className="text-sky-700 dark:text-sky-400">
-            All data is synthetic.
-          </p>
-        </div>
-      </div>
+      {/* Tokenized Honesty Note */}
+      <HonestyNote />
 
-      {/* Section A: Target Role Selector */}
-      <div className="rounded-lg border border-border/80 bg-card p-4 text-card-foreground shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div className="flex items-center gap-3 flex-1 max-w-md">
+      {/* Section A: Hero (Subtle Blue Tint Focal Panel) */}
+      <section className="rounded-2xl border border-primary/20 bg-positive-subtle/50 p-5 sm:p-7 shadow-resting space-y-6">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-5 border-b border-primary/15">
+          <div className="flex-1 max-w-md">
             {rolesLoading ? (
               <div className="flex items-center gap-2 w-full">
                 <Skeleton className="h-4 w-20" />
-                <Skeleton className="h-9 flex-1" />
+                <Skeleton className="h-11 flex-1 rounded-full" />
               </div>
             ) : rolesError ? (
               <div className="flex items-center gap-3">
-                <span className="text-xs text-destructive">{rolesError}</span>
+                <span className="text-xs text-negative-foreground">{rolesError}</span>
                 <button
                   type="button"
                   onClick={loadRolesAndCourses}
-                  className="text-xs text-primary underline"
+                  className="min-h-[44px] px-2 text-xs text-primary underline font-medium"
                 >
                   Retry
                 </button>
               </div>
             ) : (
-              <div className="w-full">
-                <SelectField
-                  id="target-role-select"
-                  label="Target Role"
-                  value={selectedRoleId}
-                  onChange={handleRoleChange}
-                  options={roleSelectOptions}
-                  className="w-full"
-                />
-              </div>
+              <SelectField
+                id="target-role-select"
+                label="Target role"
+                value={selectedRoleId}
+                onChange={handleRoleChange}
+                options={roleSelectOptions}
+                className="w-full"
+              />
             )}
           </div>
 
           {currentRole && (
-            <div className="text-xs text-muted-foreground flex items-center gap-2">
-              <span className="inline-block px-2 py-0.5 rounded bg-muted/60 text-muted-foreground font-mono">
-                Sector: {currentRole.sector}
-              </span>
-            </div>
+            <span className="inline-flex items-center self-start sm:self-center rounded-full bg-card border border-primary/20 px-3 py-1 text-xs font-medium text-muted-foreground">
+              Sector: {currentRole.sector}
+            </span>
           )}
         </div>
-      </div>
 
-      {/* Grid: Skills Checklist & Readiness Metric */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
-        {/* Section B: Skills this role asks for (Checklist, 2 cols) */}
-        <div className="lg:col-span-2 space-y-4">
-          <SectionCard
-            title="Skills this role asks for"
-            subtitle={`Top ${totalCount} skills requested by employers. Tick the skills you currently possess to compute your readiness.`}
-            actionSlot={
-              <button
-                type="button"
-                onClick={clearTicks}
-                disabled={tickedSkillIds.length === 0}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                title="Reset all ticked skills for this role"
+        {/* Hero Body with Role-Change Cross-Fade */}
+        {skillsLoading ? (
+          <div className="flex flex-col md:flex-row items-center gap-6 py-2">
+            <Skeleton className="h-36 w-36 rounded-full shrink-0" />
+            <div className="flex-1 space-y-3 w-full">
+              <Skeleton className="h-6 w-3/4" />
+              <Skeleton className="h-4 w-1/2" />
+              <Skeleton className="h-12 w-full rounded-xl" />
+            </div>
+          </div>
+        ) : skillsError ? (
+          <ErrorState
+            message="Failed to load skills for this role."
+            onRetry={loadSkillsAndTrends}
+          />
+        ) : (
+          <motion.div
+            key={`hero-${selectedRoleId}`}
+            initial={reducedMotion ? false : { opacity: 0.45 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: reducedMotion ? 0 : 0.2 }}
+            className="flex flex-col md:flex-row items-center md:items-start gap-6 sm:gap-8"
+          >
+            <ReadinessRing
+              percentage={readinessPct}
+              label={`Readiness for ${currentRole?.name || "selected role"}`}
+              caption={`${tickedCount} of ${totalCount} skills`}
+            />
+
+            <div className="flex-1 space-y-4 w-full">
+              <FindingHeadline
+                kicker="Your Current Readiness"
+                sentence={readinessSentence}
               >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Clear my ticks
-              </button>
-            }
-          >
-            {skillsLoading ? (
-              <TableSkeleton rows={8} cols={3} />
-            ) : skillsError ? (
-              <ErrorState
-                message="Failed to load skills for this role."
-                onRetry={loadSkillsAndTrends}
-              />
-            ) : top15Skills.length === 0 ? (
-              <EmptyState
-                title="No skills found"
-                description="No employer demand postings found for this role."
-              />
-            ) : (
-              <div className="divide-y divide-border/60">
-                {top15Skills.map((skill, index) => {
-                  const isTicked = tickedSkillIds.includes(skill.skillId)
-                  const trend = getTrendForItem(skill)
-                  const lowSample = trend
-                    ? isLowSample(
-                        trend.postingsLatest,
-                        trends?.minPostings || LOW_SAMPLE_THRESHOLD
-                      )
-                    : false
+                <SourceCaption
+                  scope={currentRole?.name || "Target role"}
+                  window={
+                    trends?.latestWindow
+                      ? `${trends.latestWindow.from} – ${trends.latestWindow.to}`
+                      : "Latest 3-month window"
+                  }
+                  note="Weighted by employer demand share"
+                />
+              </FindingHeadline>
 
-                  return (
-                    <label
-                      key={skill.skillId}
-                      className={`flex items-center justify-between gap-3 py-2.5 px-2 rounded-md cursor-pointer transition-colors ${
-                        isTicked
-                          ? "bg-teal-500/10 dark:bg-teal-950/20"
-                          : "hover:bg-muted/40"
-                      }`}
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <input
-                          id={`student-skill-${skill.skillId}`}
-                          name={`skill-${skill.skillId}`}
-                          type="checkbox"
-                          checked={isTicked}
-                          onChange={() => toggleSkillTick(skill.skillId)}
-                          className="h-4 w-4 rounded border-border text-teal-600 focus:ring-teal-500 shrink-0 cursor-pointer"
-                        />
-                        <div className="min-w-0">
-                          <span
-                            className={`text-sm ${
-                              isTicked
-                                ? "font-medium text-foreground"
-                                : "text-foreground"
-                            }`}
-                          >
-                            {skill.name}
-                          </span>
-                          <span className="block text-[11px] text-muted-foreground">
-                            Rank #{index + 1} &middot; {skill.category}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0">
-                        <span className="text-xs font-mono tabular-nums text-muted-foreground">
-                          {(skill.share * 100).toFixed(1)}%
-                        </span>
-
-                        {trend && (
-                          <DeltaBadge
-                            value={trend.change}
-                            size="sm"
-                            showLabel={false}
-                          />
-                        )}
-
-                        {lowSample && <LowSampleBadge />}
-                      </div>
-                    </label>
-                  )
-                })}
-              </div>
-            )}
-          </SectionCard>
-        </div>
-
-        {/* Section C: Readiness Card (1 col) */}
-        <div className="space-y-4">
-          <SectionCard
-            title="Readiness"
-            subtitle="Employer demand coverage based on your ticked skills"
-          >
-            {skillsLoading ? (
-              <div className="space-y-3 p-4">
-                <Skeleton className="h-8 w-24" />
-                <Skeleton className="h-4 w-40" />
-                <Skeleton className="h-3 w-full" />
-              </div>
-            ) : skillsError ? (
-              <div className="p-4">
-                <span className="text-xs text-destructive">{skillsError}</span>
-              </div>
-            ) : (
-              <div className="p-2 space-y-4">
-                <div>
-                  <div className="text-4xl font-bold font-mono tracking-tight text-foreground tabular-nums">
-                    {readinessPct.toFixed(1)}%
-                  </div>
-
-                  {/* Progress bar */}
-                  <ProgressBar
-                    value={readinessPct}
-                    className="mt-3 h-2 w-full rounded-full bg-muted overflow-hidden"
-                    barClassName="h-full bg-teal-600 rounded-full"
-                    label="Readiness percentage"
-                  />
-
-                  <p className="mt-3 text-xs text-muted-foreground font-mono leading-relaxed">
-                    (sum of demand share of ticked skills) / (sum of demand
-                    share of all {totalCount} listed skills) &times; 100
-                  </p>
-                </div>
-
-                <div className="pt-3 border-t border-border/60 flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Skills marked</span>
-                  <span className="font-mono font-medium text-foreground">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                <div className="rounded-xl bg-card/90 border border-primary/15 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground block text-[11px] uppercase tracking-wider font-semibold">
+                    Skills Marked
+                  </span>
+                  <span className="font-serif text-lg font-bold text-foreground tabular-nums">
                     {tickedCount} of {totalCount} skills ticked
                   </span>
                 </div>
-
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>Demand-share points</span>
-                  <span className="font-mono text-foreground">
+                <div className="rounded-xl bg-card/90 border border-primary/15 px-3.5 py-2.5 text-xs">
+                  <span className="text-muted-foreground block text-[11px] uppercase tracking-wider font-semibold">
+                    Demand-Share Points
+                  </span>
+                  <span className="font-serif text-lg font-bold text-foreground tabular-nums">
                     {(tickedShare * 100).toFixed(1)} of {(totalShare * 100).toFixed(1)}
                   </span>
                 </div>
-                <p className="text-[11px] text-muted-foreground leading-normal">
+              </div>
+
+              <div className="space-y-1 text-xs text-muted-foreground">
+                <p className="font-mono text-[11px]">
+                  Readiness = (sum of demand share of ticked skills) / (sum of demand share of all{" "}
+                  {totalCount} listed skills) &times; 100
+                </p>
+                <p className="text-[11px]">
                   One posting can list many skills, so shares across skills add up to more than 100%.
                 </p>
               </div>
-            )}
-          </SectionCard>
-        </div>
-      </div>
+            </div>
+          </motion.div>
+        )}
+      </section>
 
-      {/* Section D: What to Learn Next Roadmap */}
-      <SectionCard
-        title="What to learn next"
-        subtitle="Prioritized roadmap of skills you have not yet ticked, ordered by employer demand"
-      >
+      {/* One-time Self-Closing Fixed Toast for Milestones (25 / 50 / 75 / 100%) */}
+      <MilestoneBanner
+        threshold={activeMilestone}
+        onDismiss={() => setActiveMilestone(null)}
+      />
+
+      {/* Section B: Tappable Skill Chips + Fixed-Height Blue What-If Slot */}
+      <section className="space-y-4">
+        <SectionHeader
+          title={`Top ${totalCount} skills for ${currentRole?.name || "this role"}`}
+          subtitle="Tap a skill chip to mark whether you know it. Chips glide smoothly between groups without layout jumps."
+          actions={
+            <button
+              type="button"
+              onClick={clearTicks}
+              disabled={tickedSkillIds.length === 0}
+              className="min-h-[44px] inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-medium text-muted-foreground hover:text-foreground disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+            >
+              <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Clear my ticks</span>
+            </button>
+          }
+        />
+
+        {/* Fixed-Height What-If Slot (always present, opacity cross-fade only -> ZERO layout shift) */}
+        <div
+          role="status"
+          aria-live="polite"
+          className="h-[68px] sm:h-[52px] flex items-center rounded-2xl border border-primary/25 bg-positive-subtle px-4 text-xs text-positive-foreground overflow-hidden"
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            {previewSkill ? (
+              <motion.div
+                key={`preview-${previewSkill.skillId}`}
+                initial={reducedMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0 }}
+                transition={{ duration: reducedMotion ? 0 : 0.12 }}
+                className="flex items-center gap-2.5 leading-snug"
+              >
+                <Sparkles className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                <span>
+                  <strong className="font-semibold">
+                    +{previewGainPts.toFixed(1)} points
+                  </strong>{" "}
+                  of readiness if you learn{" "}
+                  <strong className="font-semibold">{previewSkill.name}</strong>.
+                </span>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="preview-idle"
+                initial={reducedMotion ? false : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0 }}
+                transition={{ duration: reducedMotion ? 0 : 0.12 }}
+                className="flex items-center gap-2.5 leading-snug"
+              >
+                <Sparkles className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                <span>
+                  Hover, focus or tap-hold a skill to see how much it would add.
+                </span>
+              </motion.div>
+            )}
+          </AnimatePresence>
+        </div>
+
         {skillsLoading ? (
-          <TableSkeleton rows={5} cols={4} />
+          <TableSkeleton rows={6} cols={2} />
         ) : skillsError ? (
           <ErrorState
-            message="Could not load learning roadmap."
+            message="Failed to load skills for this role."
             onRetry={loadSkillsAndTrends}
           />
-        ) : untickedSkills.length === 0 ? (
+        ) : top15Skills.length === 0 ? (
           <EmptyState
-            title={totalCount > 0 ? `All ${totalCount} skills ticked` : "All skills ticked"}
-            description="You have marked all top employer skills for this role! Explore courses below to reinforce or validate your competencies."
-            icon={CheckCircle2}
+            title="No skills found"
+            description="No employer demand postings found for this role."
           />
         ) : (
-          <div className="space-y-3">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead>
-                  <tr className="border-b border-border/60 text-xs font-medium text-muted-foreground">
-                    <th className="py-2.5 px-3 w-12">#</th>
-                    <th className="py-2.5 px-3">Skill</th>
-                    <th className="py-2.5 px-3 text-right">Demand Share</th>
-                    <th className="py-2.5 px-3 text-right">Trend</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border/60">
-                  {untickedSkills.map((skill, idx) => {
+          <motion.div
+            key={`chips-${selectedRoleId}`}
+            initial={reducedMotion ? false : { opacity: 0.45 }}
+            animate={{ opacity: 1 }}
+            transition={{ duration: reducedMotion ? 0 : 0.2 }}
+            className="space-y-4"
+          >
+            {/* Group 1: Skills You Have (filled light blue tint chips + check icon) */}
+            <div className="rounded-2xl border border-primary/20 bg-positive-subtle/50 p-4 sm:p-5 space-y-3">
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-positive-foreground">
+                Skills you have ({haveSkills.length})
+              </h3>
+              {haveSkills.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-1">
+                  Tap any skill below to move it here and raise your readiness score.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2.5">
+                  {haveSkills.map((skill, idx) => {
                     const trend = getTrendForItem(skill)
                     const lowSample = trend
                       ? isLowSample(
@@ -675,62 +751,219 @@ export default function CareerNavigatorPage() {
                       : false
 
                     return (
-                      <tr
+                      <motion.div
                         key={skill.skillId}
-                        className="hover:bg-muted/30 transition-colors"
+                        layout={!reducedMotion}
+                        layoutId={reducedMotion ? undefined : `nav-chip-${skill.skillId}`}
+                        initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{
+                          layout: { type: "spring", stiffness: 360, damping: 30 },
+                          opacity: {
+                            duration: reducedMotion ? 0 : 0.18,
+                            delay: reducedMotion || idx >= 12 ? 0 : idx * 0.03,
+                          },
+                          y: {
+                            duration: reducedMotion ? 0 : 0.18,
+                            delay: reducedMotion || idx >= 12 ? 0 : idx * 0.03,
+                          },
+                        }}
                       >
-                        <td className="py-2.5 px-3 font-mono text-xs text-muted-foreground">
-                          {idx + 1}
-                        </td>
-                        <td className="py-2.5 px-3 font-medium text-foreground">
-                          <div>
-                            <span>{skill.name}</span>
-                            <span className="block text-[11px] font-normal text-muted-foreground">
-                              {skill.category}
+                        <button
+                          type="button"
+                          aria-pressed={true}
+                          onClick={() => toggleSkillTick(skill.skillId)}
+                          className="group min-h-[44px] inline-flex items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="min-h-[44px] inline-flex items-center gap-2 rounded-full border-2 border-primary bg-positive-subtle px-4 py-2 text-left text-xs font-medium text-positive-foreground shadow-resting transition-[box-shadow,transform] duration-120 group-hover:shadow-raised group-active:scale-[0.96]">
+                            <span className="flex h-5 w-5 items-center justify-center rounded-full bg-primary text-primary-foreground shrink-0">
+                              <svg
+                                width="12"
+                                height="12"
+                                viewBox="0 0 12 12"
+                                fill="none"
+                                aria-hidden="true"
+                              >
+                                <motion.path
+                                  d="M2.5 6.5L5 9L9.5 3.5"
+                                  stroke="currentColor"
+                                  strokeWidth="1.8"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  initial={reducedMotion ? { pathLength: 1 } : { pathLength: 0 }}
+                                  animate={{ pathLength: 1 }}
+                                  transition={{ duration: reducedMotion ? 0 : 0.22 }}
+                                />
+                              </svg>
                             </span>
-                          </div>
-                        </td>
-                        <td className="py-2.5 px-3 text-right font-mono tabular-nums text-foreground text-xs">
-                          {(skill.share * 100).toFixed(1)}%
-                        </td>
-                        <td className="py-2.5 px-3 text-right">
-                          <div className="inline-flex items-center gap-1.5 justify-end">
-                            {trend ? (
-                              <DeltaBadge
-                                value={trend.change}
-                                size="sm"
-                                showLabel={true}
-                              />
-                            ) : (
-                              <span className="text-xs text-muted-foreground">
-                                -
-                              </span>
+                            <span className="font-medium text-foreground">{skill.name}</span>
+                            <span className="font-mono text-[11px] tabular-nums text-positive-foreground">
+                              {(skill.share * 100).toFixed(1)}%
+                            </span>
+                            {trend && (
+                              <DeltaBadge value={trend.change} size="sm" showLabel={false} />
                             )}
                             {lowSample && <LowSampleBadge />}
-                          </div>
-                        </td>
-                      </tr>
+                          </span>
+                        </button>
+                      </motion.div>
                     )
                   })}
-                </tbody>
-              </table>
+                </div>
+              )}
             </div>
 
-            <p className="text-xs text-muted-foreground pt-2 border-t border-border/60">
-              Highest employer demand first; the badge shows whether demand is
-              rising.
+            {/* Group 2: Still to Learn (outlined on white + hover-intent group) */}
+            <div
+              className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-3"
+              onPointerLeave={(e) => {
+                if (e.pointerType !== "touch") {
+                  hoverCtrlRef.current?.pointerLeaveGroup()
+                }
+                cancelTouchHold()
+              }}
+            >
+              <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                Still to learn ({stillToLearnSkills.length})
+              </h3>
+              {stillToLearnSkills.length === 0 ? (
+                <p className="text-xs font-medium text-positive-foreground py-1">
+                  Nice work — you have ticked every top skill listed for this role.
+                </p>
+              ) : (
+                <div className="flex flex-wrap gap-2.5">
+                  {stillToLearnSkills.map((skill, idx) => {
+                    const trend = getTrendForItem(skill)
+                    const lowSample = trend
+                      ? isLowSample(
+                          trend.postingsLatest,
+                          trends?.minPostings || LOW_SAMPLE_THRESHOLD
+                        )
+                      : false
+                    const whatIfPts = computeWhatIfGainPts(
+                      top15Skills,
+                      tickedSkillIds,
+                      skill.skillId
+                    )
+
+                    return (
+                      <motion.div
+                        key={skill.skillId}
+                        layout={!reducedMotion}
+                        layoutId={reducedMotion ? undefined : `nav-chip-${skill.skillId}`}
+                        initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        transition={{
+                          layout: { type: "spring", stiffness: 360, damping: 30 },
+                          opacity: {
+                            duration: reducedMotion ? 0 : 0.18,
+                            delay: reducedMotion || idx >= 12 ? 0 : idx * 0.03,
+                          },
+                          y: {
+                            duration: reducedMotion ? 0 : 0.18,
+                            delay: reducedMotion || idx >= 12 ? 0 : idx * 0.03,
+                          },
+                        }}
+                      >
+                        <button
+                          type="button"
+                          aria-pressed={false}
+                          onPointerDown={(e) => handleChipPointerDown(e, skill.skillId)}
+                          onPointerUp={cancelTouchHold}
+                          onPointerCancel={cancelTouchHold}
+                          onPointerEnter={(e) => {
+                            if (e.pointerType !== "touch") {
+                              hoverCtrlRef.current?.pointerEnterChip(skill.skillId)
+                            }
+                          }}
+                          onFocus={() => hoverCtrlRef.current?.focusChip(skill.skillId)}
+                          onBlur={() => hoverCtrlRef.current?.blurChip(skill.skillId)}
+                          onClick={() => handleChipClick(skill.skillId)}
+                          className="group min-h-[44px] inline-flex items-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="min-h-[44px] inline-flex flex-wrap items-center gap-2 rounded-full border border-border bg-card px-4 py-2 text-left text-xs font-medium text-foreground shadow-resting transition-[box-shadow,transform] duration-120 group-hover:shadow-raised group-hover:-translate-y-px group-active:scale-[0.96]">
+                            <span
+                              className="h-4 w-4 rounded-full border-2 border-muted-foreground/50 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span>{skill.name}</span>
+                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                              {(skill.share * 100).toFixed(1)}%
+                            </span>
+                            <span className="font-mono text-[11px] font-medium text-primary tabular-nums">
+                              +{whatIfPts.toFixed(1)} pts
+                            </span>
+                            {trend && (
+                              <DeltaBadge value={trend.change} size="sm" showLabel={false} />
+                            )}
+                            {lowSample && <LowSampleBadge />}
+                          </span>
+                        </button>
+                      </motion.div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </motion.div>
+        )}
+      </section>
+
+      <SectionRule />
+
+      {/* Section C: Vertical Journey Learning Path */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="What to learn next"
+          subtitle="Your missing skills arranged as a step-by-step path, ordered by highest employer demand share first (ties broken by skill ID)."
+        />
+
+        {skillsLoading ? (
+          <TableSkeleton rows={5} cols={3} />
+        ) : skillsError ? (
+          <ErrorState
+            message="Could not load learning roadmap."
+            onRetry={loadSkillsAndTrends}
+          />
+        ) : learningPathStops.length === 0 ? (
+          <EmptyState
+            title={totalCount > 0 ? `All ${totalCount} skills ticked` : "All skills ticked"}
+            description="You have marked all top employer skills for this role. Explore courses below to deepen or verify your skills."
+            icon={CheckCircle2}
+          />
+        ) : (
+          <div className="space-y-3">
+            <LearningPathTimeline
+              stops={learningPathStops}
+              trendLookup={getTrendForItem}
+              isLowSampleCheck={(postings) =>
+                isLowSample(postings, trends?.minPostings || LOW_SAMPLE_THRESHOLD)
+              }
+              coveredSkillIds={tickedSkillIdsSet}
+            />
+            <p className="text-xs text-muted-foreground pt-2">
+              Highest employer demand first; trend badges show whether demand share is rising or declining.
             </p>
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      {/* Section E: Courses that cover this role */}
-      <SectionCard
-        title="Courses that cover this role"
-        subtitle="Catalog courses formally linked to this target role, ranked by alignment coverage"
-      >
+      <SectionRule />
+
+      {/* Section D: Courses That Cover This Role (First 8 stagger in once) */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="Courses that cover this role"
+          subtitle="Training courses formally linked to this target role, ranked by overall role coverage score. Click any course to inspect its covered and missing skills."
+        />
+
         {coursesLoading || alignmentsLoading ? (
-          <TableSkeleton rows={4} cols={4} />
+          <div className="space-y-3" aria-live="polite">
+            <p className="text-xs font-medium text-muted-foreground">
+              Checking courses...
+            </p>
+            <TableSkeleton rows={4} cols={3} />
+          </div>
         ) : coursesError || alignmentsError ? (
           <ErrorState
             message="Could not load courses or alignment data."
@@ -743,33 +976,29 @@ export default function CareerNavigatorPage() {
           />
         ) : (
           <div className="space-y-3">
-            <div className="divide-y divide-border/60">
-              {linkedCourseAlignments.map((alignment) => {
+            <div className="divide-y divide-border/80 border-y border-border/80">
+              {linkedCourseAlignments.map((alignment, idx) => {
                 const courseItem = courseDetailsMap.get(alignment.courseId)
-                // Compute how many unticked skills this course teaches
-                const missingTaughtCount = alignment.coveredSkills.filter(
-                  (cs) => untickedSkillIdsSet.has(cs.skillId)
+                const missingTaughtCount = alignment.coveredSkills.filter((cs) =>
+                  untickedSkillIdsSet.has(cs.skillId)
                 ).length
-
-                const coverageScore = alignment.coverageScore ?? 0
+                const coverageScore = Math.min(100, Math.max(0, alignment.coverageScore ?? 0))
 
                 return (
-                  <div
+                  <motion.button
                     key={alignment.courseId}
+                    type="button"
+                    initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: reducedMotion ? 0 : 0.2,
+                      delay: reducedMotion || idx >= 8 ? 0 : idx * 0.03,
+                    }}
                     onClick={() => {
                       setSelectedAlignment(alignment)
                       setIsDrawerOpen(true)
                     }}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
-                        e.preventDefault()
-                        setSelectedAlignment(alignment)
-                        setIsDrawerOpen(true)
-                      }
-                    }}
-                    role="button"
-                    tabIndex={0}
-                    className="py-3.5 px-3 -mx-3 rounded-lg hover:bg-muted/50 cursor-pointer transition-colors duration-120 flex flex-col md:flex-row md:items-center md:justify-between gap-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2"
+                    className="w-full min-h-[56px] text-left py-3.5 px-3 -mx-3 rounded-xl hover:bg-primary/[0.05] cursor-pointer transition-colors duration-120 flex flex-col md:flex-row md:items-center md:justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="space-y-1 min-w-0 flex-1">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -777,7 +1006,7 @@ export default function CareerNavigatorPage() {
                           {alignment.courseName}
                         </span>
                         {courseItem?.sector && (
-                          <span className="text-[11px] px-2 py-0.5 rounded bg-muted text-muted-foreground">
+                          <span className="text-[11px] px-2.5 py-0.5 rounded-full bg-muted text-muted-foreground">
                             {courseItem.sector}
                           </span>
                         )}
@@ -788,44 +1017,60 @@ export default function CareerNavigatorPage() {
                         )}
                       </div>
 
-                      <div className="text-xs text-teal-700 dark:text-teal-400 font-medium">
-                        teaches {missingTaughtCount} of your missing skills
+                      <div className="text-xs text-positive-foreground font-medium">
+                        Teaches {missingTaughtCount} of your missing skills
                       </div>
                     </div>
 
                     <div className="flex items-center gap-4 shrink-0 justify-between md:justify-end">
                       <div className="text-right min-w-32">
-                        <div className="flex items-center gap-2 justify-end">
-                          <ProgressBar
-                            value={coverageScore}
+                        <div className="flex items-center gap-2.5 justify-end">
+                          <div
                             className="w-24 h-2 rounded-full bg-muted overflow-hidden"
-                            barClassName="h-full bg-teal-600 rounded-full"
-                            label={`${alignment.courseName} coverage score`}
-                          />
-                          <span className="font-mono text-xs font-semibold tabular-nums text-foreground">
+                            aria-hidden="true"
+                          >
+                            <motion.div
+                              style={{ transformOrigin: "left center" }}
+                              initial={
+                                reducedMotion
+                                  ? { scaleX: coverageScore / 100 }
+                                  : { scaleX: 0 }
+                              }
+                              animate={{ scaleX: coverageScore / 100 }}
+                              transition={{
+                                duration: reducedMotion ? 0 : 0.4,
+                                ease: "easeOut",
+                              }}
+                              className="h-full w-full bg-primary rounded-full"
+                            />
+                          </div>
+                          <span className="font-serif text-sm font-bold tabular-nums text-foreground">
                             {coverageScore.toFixed(1)}%
                           </span>
                         </div>
-                        <span className="text-[10px] text-muted-foreground">
+                        <span className="text-[11px] text-muted-foreground">
                           Role coverage score
                         </span>
                       </div>
 
-                      <ChevronRight className="h-4 w-4 text-muted-foreground/60 shrink-0" />
+                      <ChevronRight
+                        className="h-4 w-4 text-muted-foreground shrink-0"
+                        aria-hidden="true"
+                      />
                     </div>
-                  </div>
+                  </motion.button>
                 )
               })}
             </div>
 
-            <p className="text-xs text-muted-foreground pt-2 border-t border-border/60">
+            <p className="text-xs text-muted-foreground pt-1">
               Coverage ignores the taught level of a skill.
             </p>
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      {/* Course Detail Drawer */}
+      {/* Course Detail Drawer (carries student mood automatically) */}
       <Drawer
         isOpen={isDrawerOpen}
         onClose={() => setIsDrawerOpen(false)}
@@ -838,28 +1083,21 @@ export default function CareerNavigatorPage() {
       >
         {selectedAlignment && (
           <div className="space-y-6 text-sm">
-            {/* Summary Banner */}
-            <div className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2">
+            <div className="rounded-xl border border-primary/20 bg-positive-subtle/50 p-3.5 space-y-2">
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  Target Role
-                </span>
+                <span className="text-xs text-muted-foreground">Target Role</span>
                 <span className="font-medium text-foreground">
                   {selectedAlignment.roleName}
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  Role Coverage Score
-                </span>
-                <span className="font-mono font-semibold text-teal-600 dark:text-teal-400">
+                <span className="text-xs text-muted-foreground">Role Coverage Score</span>
+                <span className="font-serif text-base font-bold text-primary">
                   {(selectedAlignment.coverageScore ?? 0).toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  Postings Analyzed
-                </span>
+                <span className="text-xs text-muted-foreground">Postings Analyzed</span>
                 <span className="font-mono text-xs text-muted-foreground">
                   {selectedAlignment.postingsInScope.toLocaleString("en-IN")}
                 </span>
@@ -876,28 +1114,23 @@ export default function CareerNavigatorPage() {
               </h3>
 
               {selectedAlignment.coveredSkills.length === 0 ? (
-                <p className="text-xs text-muted-foreground italic">
-                  None of the top skills for this role are taught in this
-                  course.
+                <p className="text-xs text-muted-foreground">
+                  None of the top skills for this role are taught in this course.
                 </p>
               ) : (
-                <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
+                <div className="divide-y divide-border/60 rounded-xl border border-border bg-card">
                   {selectedAlignment.coveredSkills.map((s) => {
-                    const isMissingForStudent = untickedSkillIdsSet.has(
-                      s.skillId
-                    )
+                    const isMissingForStudent = untickedSkillIdsSet.has(s.skillId)
                     return (
                       <div
                         key={s.skillId}
                         className="p-2.5 flex items-center justify-between text-xs"
                       >
-                        <div className="flex items-center gap-2">
-                          <Check className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                          <span className="font-medium text-foreground">
-                            {s.name}
-                          </span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Check className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                          <span className="font-medium text-foreground">{s.name}</span>
                           {isMissingForStudent && (
-                            <span className="px-1.5 py-0.2 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 text-[10px]">
+                            <span className="px-2 py-0.5 rounded-full bg-positive-subtle text-positive-foreground text-[10px] font-medium">
                               closes your gap
                             </span>
                           )}
@@ -922,11 +1155,11 @@ export default function CareerNavigatorPage() {
               </h3>
 
               {selectedAlignment.missingSkills.length === 0 ? (
-                <p className="text-xs text-muted-foreground italic">
+                <p className="text-xs text-muted-foreground">
                   This course covers all top skills for the role.
                 </p>
               ) : (
-                <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
+                <div className="divide-y divide-border/60 rounded-xl border border-border bg-card">
                   {selectedAlignment.missingSkills.map((s) => (
                     <div
                       key={s.skillId}
@@ -942,7 +1175,7 @@ export default function CareerNavigatorPage() {
               )}
             </div>
 
-            <p className="text-[11px] text-muted-foreground italic pt-2">
+            <p className="text-[11px] text-muted-foreground pt-2">
               Coverage ignores the taught level of a skill.
             </p>
           </div>

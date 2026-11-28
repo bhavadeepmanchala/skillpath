@@ -80,6 +80,33 @@ export const POLICY_PAGE_ENTRIES: PaletteEntry[] = [
   },
 ]
 
+export const STUDENT_PAGE_ENTRIES: PaletteEntry[] = [
+  {
+    id: "student-navigator",
+    group: "Pages",
+    title: "Career Navigator",
+    subtitle: "Tick skills for a target role, check what-if readiness & explore courses",
+    keywords: ["career", "navigator", "home", "readiness", "checklist"],
+    href: "/student",
+  },
+  {
+    id: "student-profile",
+    group: "Pages",
+    title: "Skill Profile",
+    subtitle: "Build your saved skill set across categories & copy your profile link",
+    keywords: ["profile", "describe", "myself", "skills", "save"],
+    href: "/student/describe-myself",
+  },
+  {
+    id: "student-analysis",
+    group: "Pages",
+    title: "Skill Analysis",
+    subtitle: "Full readiness breakdown, closest roles & matching training courses",
+    keywords: ["analysis", "closest", "roles", "courses", "gaps"],
+    href: "/student/skill-analysis",
+  },
+]
+
 /**
  * Deterministic fuzzy match score (higher is better; 0 means no match).
  * Priority:

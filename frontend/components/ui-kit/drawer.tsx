@@ -13,6 +13,7 @@ export interface DrawerProps {
   subtitle?: string
   children: React.ReactNode
   width?: string
+  mood?: "policy" | "student" | "neutral"
 }
 
 export function Drawer({
@@ -22,15 +23,28 @@ export function Drawer({
   subtitle,
   children,
   width = "w-[min(480px,100vw)]",
+  mood,
 }: DrawerProps) {
   const [mounted, setMounted] = useState(false)
+  const [detectedMood, setDetectedMood] = useState<"policy" | "student" | "neutral" | undefined>(mood)
+  const anchorRef = useRef<HTMLSpanElement | null>(null)
   const triggerElementRef = useRef<HTMLElement | null>(null)
   const closeButtonRef = useRef<HTMLButtonElement | null>(null)
   const reducedMotion = usePrefersReducedMotion()
 
   useEffect(() => {
     setMounted(true)
-  }, [])
+    if (!mood && anchorRef.current) {
+      const ancestorMood = anchorRef.current
+        .closest("[data-mood]")
+        ?.getAttribute("data-mood")
+      if (ancestorMood === "student" || ancestorMood === "policy" || ancestorMood === "neutral") {
+        setDetectedMood(ancestorMood)
+      }
+    }
+  }, [mood])
+
+  const resolvedMood = mood ?? detectedMood
 
   // Capture trigger focus & restore on close
   useEffect(() => {
@@ -73,27 +87,33 @@ export function Drawer({
     }
   }, [isOpen, onClose])
 
-  if (!mounted) return null
+  if (!mounted) {
+    return <span ref={anchorRef} className="hidden" aria-hidden="true" />
+  }
 
-  return createPortal(
-    <AnimatePresence>
-      {isOpen && (
-        <div
-          className="fixed inset-0 z-[60]"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="drawer-title"
-        >
-          {/* Backdrop */}
-          <motion.div
-            initial={reducedMotion ? { opacity: 1 } : { opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={reducedMotion ? { opacity: 0 } : { opacity: 0 }}
-            transition={{ duration: reducedMotion ? 0 : 0.16 }}
-            className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs"
-            onClick={onClose}
-            aria-hidden="true"
-          />
+  return (
+    <>
+      <span ref={anchorRef} className="hidden" aria-hidden="true" />
+      {createPortal(
+        <AnimatePresence>
+          {isOpen && (
+            <div
+              data-mood={resolvedMood}
+              className="fixed inset-0 z-[60]"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="drawer-title"
+            >
+              {/* Backdrop */}
+              <motion.div
+                initial={reducedMotion ? { opacity: 1 } : { opacity: 0 }}
+                animate={{ opacity: 1 }}
+                exit={reducedMotion ? { opacity: 0 } : { opacity: 0 }}
+                transition={{ duration: reducedMotion ? 0 : 0.16 }}
+                className="fixed inset-0 z-[60] bg-slate-950/45 backdrop-blur-xs"
+                onClick={onClose}
+                aria-hidden="true"
+              />
 
           {/* Panel: spring slide */}
           <motion.aside
@@ -139,9 +159,11 @@ export function Drawer({
               {children}
             </div>
           </motion.aside>
-        </div>
+            </div>
+          )}
+        </AnimatePresence>,
+        document.body
       )}
-    </AnimatePresence>,
-    document.body
+    </>
   )
 }

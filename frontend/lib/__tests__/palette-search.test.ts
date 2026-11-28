@@ -3,6 +3,7 @@ import {
   fuzzyScore,
   searchPaletteEntries,
   POLICY_PAGE_ENTRIES,
+  STUDENT_PAGE_ENTRIES,
   type PaletteEntry,
 } from "../palette-search"
 
@@ -73,5 +74,14 @@ describe("searchPaletteEntries", () => {
     const ev = POLICY_PAGE_ENTRIES.find((p) => p.id === "page-employer-validation")
     expect(ev?.subtitle).toContain("confidence from employer votes")
     expect(ev?.subtitle).not.toContain("Bayesian")
+  })
+
+  it("preserves the three student pages in order for student palette search", () => {
+    const res = searchPaletteEntries("", STUDENT_PAGE_ENTRIES, 6)
+    expect(res.groups[0].items.map((p) => p.href)).toEqual([
+      "/student",
+      "/student/describe-myself",
+      "/student/skill-analysis",
+    ])
   })
 })

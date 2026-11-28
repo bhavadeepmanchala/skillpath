@@ -10,26 +10,29 @@ import React, {
 } from "react"
 import Link from "next/link"
 import { useSearchParams, useRouter } from "next/navigation"
+import { motion } from "motion/react"
 import {
   ArrowLeft,
   Check,
   CheckCircle2,
   BookOpen,
   ChevronRight,
-  TrendingUp,
-  AlertCircle,
 } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import {
   PageHeader,
-  SectionCard,
+  FindingHeadline,
+  SectionHeader,
+  SourceCaption,
+  SectionRule,
   Drawer,
   Skeleton,
   ErrorState,
   EmptyState,
   DeltaBadge,
   LowSampleBadge,
-  ProgressBar,
+  ReadinessRing,
+  LearningPathTimeline,
+  usePrefersReducedMotion,
 } from "@/components/ui-kit"
 import {
   fetchRoles,
@@ -39,6 +42,7 @@ import {
   fetchTopSkills,
   fetchDemandTrends,
   isLowSample,
+  LOW_SAMPLE_THRESHOLD,
   RoleItem,
   SkillItem,
   CourseItem,
@@ -47,20 +51,21 @@ import {
   SkillDemandItem,
   SkillTrendItem,
 } from "@/lib/demand-api"
-
-interface RoleFitItem {
-  roleId: number
-  name: string
-  sector: string
-  readinessPct: number
-  coveredCount: number
-  totalCount: number
-  status: "ok" | "error"
-}
+import {
+  readStudentProfile,
+  resolveProfileFromUrlAndStorage,
+  computeReadinessMetrics,
+  groupLearningPath,
+  rankClosestRoles,
+  buildStudentReadinessSentence,
+  buildClosestRoleHeadline,
+  type ClosestRoleCandidate,
+} from "@/lib/student"
 
 function SkillAnalysisContent() {
   const searchParams = useSearchParams()
   const router = useRouter()
+  const reducedMotion = usePrefersReducedMotion()
 
   const roleParam = searchParams.get("role")
   const skillsParam = searchParams.get("skills")
@@ -71,6 +76,7 @@ function SkillAnalysisContent() {
   const [courses, setCourses] = useState<CourseItem[]>([])
   const [catalogLoading, setCatalogLoading] = useState(true)
   const [catalogError, setCatalogError] = useState<string | null>(null)
+  const [savedProfile, setSavedProfile] = useState<ReturnType<typeof readStudentProfile>>(null)
 
   // Current Role Data
   const [topSkills, setTopSkills] = useState<SkillDemandItem[]>([])
@@ -78,7 +84,7 @@ function SkillAnalysisContent() {
   const [roleDataLoading, setRoleDataLoading] = useState(true)
   const [roleDataError, setRoleDataError] = useState<string | null>(null)
 
-  // Course Alignments
+  // Course Alignments (never blocks hero)
   const [alignments, setAlignments] = useState<CourseAlignmentResponse[]>([])
   const [alignmentsLoading, setAlignmentsLoading] = useState(true)
   const [alignmentsError, setAlignmentsError] = useState<string | null>(null)
@@ -86,22 +92,36 @@ function SkillAnalysisContent() {
     Record<string, CourseAlignmentResponse[]>
   >({})
 
-  // Role Fits (All roles comparison)
-  const [roleFits, setRoleFits] = useState<RoleFitItem[]>([])
+  // Closest Roles Comparison
+  const [roleFits, setRoleFits] = useState<ClosestRoleCandidate[]>([])
   const [roleFitsLoading, setRoleFitsLoading] = useState(true)
   const [roleFitsError, setRoleFitsError] = useState<string | null>(null)
-  const [roleFitCache, setRoleFitCache] = useState<Record<string, RoleFitItem[]>>({})
+  const [roleFitCache, setRoleFitCache] = useState<Record<string, ClosestRoleCandidate[]>>({})
 
   // Course Drawer state
   const [selectedAlignment, setSelectedAlignment] =
     useState<CourseAlignmentResponse | null>(null)
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
 
-  // Active role tracker for ignoring stale responses
-  const activeRoleRef = useRef<string | null>(roleParam)
+  // Resolve URL vs saved localStorage profile (URL always takes priority)
+  const { roleId: resolvedRoleId, rawSkillTokens, source: profileSource } = useMemo(
+    () =>
+      resolveProfileFromUrlAndStorage({
+        urlRole: roleParam,
+        urlSkills: skillsParam,
+        savedProfile,
+      }),
+    [roleParam, skillsParam, savedProfile]
+  )
+
+  const activeRoleRef = useRef<string | null>(resolvedRoleId)
   useEffect(() => {
-    activeRoleRef.current = roleParam
-  }, [roleParam])
+    activeRoleRef.current = resolvedRoleId
+  }, [resolvedRoleId])
+
+  useEffect(() => {
+    setSavedProfile(readStudentProfile())
+  }, [])
 
   // 1. Load Initial Catalog Data
   const loadCatalog = useCallback(async () => {
@@ -129,16 +149,12 @@ function SkillAnalysisContent() {
 
   // Parse and validate selected skills
   const { selectedSkillIds, unknownSkillIds } = useMemo(() => {
-    if (!skillsParam) return { selectedSkillIds: [], unknownSkillIds: [] }
-    const rawTokens = skillsParam
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
+    if (rawSkillTokens.length === 0) return { selectedSkillIds: [], unknownSkillIds: [] }
     const validIds: number[] = []
     const invalidIds: string[] = []
 
     const validIdSet = new Set(allSkills.map((s) => s.id))
-    for (const token of rawTokens) {
+    for (const token of rawSkillTokens) {
       const n = Number(token)
       if (!isNaN(n) && validIdSet.has(n)) {
         validIds.push(n)
@@ -147,18 +163,17 @@ function SkillAnalysisContent() {
       }
     }
     return { selectedSkillIds: validIds, unknownSkillIds: invalidIds }
-  }, [skillsParam, allSkills])
+  }, [rawSkillTokens, allSkills])
 
-  // Selected role object
   const currentRole = useMemo(() => {
-    if (!roleParam || roles.length === 0) return null
-    return roles.find((r) => String(r.id) === roleParam) || null
-  }, [roleParam, roles])
+    if (!resolvedRoleId || roles.length === 0) return null
+    return roles.find((r) => String(r.id) === resolvedRoleId) || null
+  }, [resolvedRoleId, roles])
 
   // 2. Load top skills & trends for target role
   const loadRoleDemandData = useCallback(async () => {
-    if (!roleParam) return
-    const roleIdNum = Number(roleParam)
+    if (!resolvedRoleId) return
+    const roleIdNum = Number(resolvedRoleId)
     if (isNaN(roleIdNum)) return
 
     setRoleDataLoading(true)
@@ -169,20 +184,20 @@ function SkillAnalysisContent() {
         fetchTopSkills({ roleId: roleIdNum, limit: 15 }),
         fetchDemandTrends({ roleId: roleIdNum }),
       ])
-      if (activeRoleRef.current === roleParam) {
+      if (activeRoleRef.current === resolvedRoleId) {
         setTopSkills(skillsRes.skills || [])
         setTrends(trendsRes)
       }
     } catch {
-      if (activeRoleRef.current === roleParam) {
+      if (activeRoleRef.current === resolvedRoleId) {
         setRoleDataError("Could not load demand and trend data for this role.")
       }
     } finally {
-      if (activeRoleRef.current === roleParam) {
+      if (activeRoleRef.current === resolvedRoleId) {
         setRoleDataLoading(false)
       }
     }
-  }, [roleParam])
+  }, [resolvedRoleId])
 
   useEffect(() => {
     if (currentRole) {
@@ -190,14 +205,14 @@ function SkillAnalysisContent() {
     }
   }, [currentRole, loadRoleDemandData])
 
-  // 3. Load course alignments for target role
+  // 3. Load course alignments for target role (non-blocking)
   const loadAlignments = useCallback(async () => {
-    if (!roleParam || courses.length === 0) return
-    const roleIdNum = Number(roleParam)
+    if (!resolvedRoleId || courses.length === 0) return
+    const roleIdNum = Number(resolvedRoleId)
     if (isNaN(roleIdNum)) return
 
-    if (alignmentCache[roleParam]) {
-      setAlignments(alignmentCache[roleParam])
+    if (alignmentCache[resolvedRoleId]) {
+      setAlignments(alignmentCache[resolvedRoleId])
       setAlignmentsLoading(false)
       setAlignmentsError(null)
       return
@@ -211,20 +226,20 @@ function SkillAnalysisContent() {
       const results = await Promise.all(
         courses.map((c) => fetchCourseAlignment(c.id, { roleId: roleIdNum }))
       )
-      if (activeRoleRef.current === roleParam) {
-        setAlignmentCache((prev) => ({ ...prev, [roleParam]: results }))
+      if (activeRoleRef.current === resolvedRoleId) {
+        setAlignmentCache((prev) => ({ ...prev, [resolvedRoleId]: results }))
         setAlignments(results)
       }
     } catch {
-      if (activeRoleRef.current === roleParam) {
+      if (activeRoleRef.current === resolvedRoleId) {
         setAlignmentsError("Could not calculate course alignments for this role.")
       }
     } finally {
-      if (activeRoleRef.current === roleParam) {
+      if (activeRoleRef.current === resolvedRoleId) {
         setAlignmentsLoading(false)
       }
     }
-  }, [roleParam, courses, alignmentCache])
+  }, [resolvedRoleId, courses, alignmentCache])
 
   useEffect(() => {
     if (currentRole && courses.length > 0) {
@@ -232,11 +247,11 @@ function SkillAnalysisContent() {
     }
   }, [currentRole, courses, loadAlignments])
 
-  // 4. Load readiness fits across every role
+  // 4. Load closest role fits across every role
   const loadRoleFits = useCallback(async () => {
     if (roles.length === 0) return
 
-    const cacheKey = selectedSkillIds.slice().sort().join(",")
+    const cacheKey = selectedSkillIds.slice().sort((a, b) => a - b).join(",")
     if (roleFitCache[cacheKey]) {
       setRoleFits(roleFitCache[cacheKey])
       setRoleFitsLoading(false)
@@ -249,22 +264,19 @@ function SkillAnalysisContent() {
 
     try {
       // Parallel top-skills calls across all roles; a bulk endpoint would be better later.
-      const results: RoleFitItem[] = await Promise.all(
+      const results: ClosestRoleCandidate[] = await Promise.all(
         roles.map(async (r) => {
           try {
             const res = await fetchTopSkills({ roleId: r.id, limit: 15 })
             const t15 = (res.skills || []).slice(0, 15)
-            const totShare = t15.reduce((sum, s) => sum + s.share, 0)
-            const covered = t15.filter((s) => selectedSkillIds.includes(s.skillId))
-            const coveredShare = covered.reduce((sum, s) => sum + s.share, 0)
-            const readiness = totShare > 0 ? (coveredShare / totShare) * 100 : 0
+            const metrics = computeReadinessMetrics(t15, selectedSkillIds)
             return {
               roleId: r.id,
               name: r.name,
               sector: r.sector,
-              readinessPct: readiness,
-              coveredCount: covered.length,
-              totalCount: t15.length,
+              readinessPct: metrics.readinessPct,
+              coveredCount: metrics.coveredCount,
+              totalCount: metrics.totalCount,
               status: "ok" as const,
             }
           } catch {
@@ -281,9 +293,9 @@ function SkillAnalysisContent() {
         })
       )
 
-      results.sort((a, b) => b.readinessPct - a.readinessPct)
-      setRoleFitCache((prev) => ({ ...prev, [cacheKey]: results }))
-      setRoleFits(results)
+      const ranked = rankClosestRoles(results)
+      setRoleFitCache((prev) => ({ ...prev, [cacheKey]: ranked }))
+      setRoleFits(ranked)
     } catch {
       setRoleFitsError("Could not compute fits across all roles.")
     } finally {
@@ -297,7 +309,6 @@ function SkillAnalysisContent() {
     }
   }, [roles, catalogLoading, loadRoleFits])
 
-  // Trend mapping for quick lookup
   const trendMap = useMemo(() => {
     const map = new Map<number, SkillTrendItem>()
     if (!trends) return map
@@ -310,33 +321,21 @@ function SkillAnalysisContent() {
     return map
   }, [trends])
 
-  // Top 15 skills for target role
   const top15 = useMemo(() => topSkills.slice(0, 15), [topSkills])
 
-  // Readiness calculations
   const {
     readinessPct,
-    coveredTop15,
-    missingTop15,
-    totalTop15Share,
-    coveredTop15Share,
-  } = useMemo(() => {
-    const totalShare = top15.reduce((sum, s) => sum + s.share, 0)
-    const covered = top15.filter((s) => selectedSkillIds.includes(s.skillId))
-    const missing = top15.filter((s) => !selectedSkillIds.includes(s.skillId))
-    const coveredShare = covered.reduce((sum, s) => sum + s.share, 0)
-    const pct = totalShare > 0 ? (coveredShare / totalShare) * 100 : 0
+    coveredSkills: coveredTop15,
+    missingSkills: missingTop15,
+    coveredCount,
+    totalCount,
+    tickedShare: coveredTop15Share,
+    totalShare: totalTop15Share,
+  } = useMemo(
+    () => computeReadinessMetrics(top15, selectedSkillIds),
+    [top15, selectedSkillIds]
+  )
 
-    return {
-      readinessPct: pct,
-      coveredTop15: covered,
-      missingTop15: missing,
-      totalTop15Share: totalShare,
-      coveredTop15Share: coveredShare,
-    }
-  }, [top15, selectedSkillIds])
-
-  // Other skills listed by student that are not in top 15
   const otherSelectedSkills = useMemo(() => {
     const top15Ids = new Set(top15.map((s) => s.skillId))
     return selectedSkillIds
@@ -352,20 +351,16 @@ function SkillAnalysisContent() {
       )
   }, [selectedSkillIds, top15, allSkills])
 
-  // Missing skills set for course gap closing
-  const missingSkillIdsSet = useMemo(() => {
-    return new Set(missingTop15.map((s) => s.skillId))
-  }, [missingTop15])
+  const missingSkillIdsSet = useMemo(
+    () => new Set(missingTop15.map((s) => s.skillId)),
+    [missingTop15]
+  )
 
-  // What to learn next: missing top 15 skills ordered by demand share descending (ties broken by name)
-  const whatToLearnNext = useMemo(() => {
-    return [...missingTop15].sort((a, b) => {
-      if (b.share !== a.share) return b.share - a.share
-      return a.name.localeCompare(b.name)
-    })
-  }, [missingTop15])
+  const learningPathStops = useMemo(
+    () => groupLearningPath(missingTop15),
+    [missingTop15]
+  )
 
-  // Filter linked courses and rank by coverageScore descending
   const linkedAlignments = useMemo(() => {
     return alignments
       .filter((a) => a.roleLinkedToCourse === true)
@@ -385,44 +380,55 @@ function SkillAnalysisContent() {
     return courseDetailsMap.get(selectedAlignment.courseId) || null
   }, [selectedAlignment, courseDetailsMap])
 
-  // If catalog is loading
+  const readinessSentence = useMemo(
+    () =>
+      buildStudentReadinessSentence({
+        readinessPct,
+        roleName: currentRole?.name,
+        coveredCount,
+        totalCount,
+      }),
+    [readinessPct, currentRole?.name, coveredCount, totalCount]
+  )
+
+  const closestRoleHeadline = useMemo(
+    () => buildClosestRoleHeadline(roleFits),
+    [roleFits]
+  )
+
+  // Loading state
   if (catalogLoading) {
     return (
-      <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      <div className="space-y-6 pb-12">
         <PageHeader
           title="Skill Analysis"
-          description="Your skills compared with synthetic job-posting demand for the role you chose."
-          showSyntheticBadge={true}
+          standfirst="Your skills compared with synthetic job-posting demand for the role you chose."
+          showSyntheticBadge={false}
         />
-        <SectionCard title="Loading analysis…">
-          <div className="space-y-4">
-            <Skeleton className="h-6 w-1/3" />
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-48 w-full" />
-          </div>
-        </SectionCard>
+        <div className="rounded-2xl border border-border bg-card p-6 space-y-4">
+          <Skeleton className="h-6 w-1/3" />
+          <Skeleton className="h-24 w-full rounded-xl" />
+          <Skeleton className="h-48 w-full rounded-xl" />
+        </div>
       </div>
     )
   }
 
-  // Catalog error
+  // Error state
   if (catalogError) {
     return (
-      <div className="space-y-6 max-w-7xl mx-auto pb-12">
+      <div className="space-y-6 pb-12">
         <PageHeader
           title="Skill Analysis"
-          description="Your skills compared with synthetic job-posting demand for the role you chose."
-          showSyntheticBadge={true}
+          standfirst="Your skills compared with synthetic job-posting demand for the role you chose."
+          showSyntheticBadge={false}
         />
-        <SectionCard title="Error">
-          <ErrorState message={catalogError} onRetry={loadCatalog} />
-        </SectionCard>
+        <ErrorState message={catalogError} onRetry={loadCatalog} />
       </div>
     )
   }
 
-  // Invalid role or unknown skills check
-  const isRoleInvalid = !roleParam || !currentRole
+  const isRoleInvalid = !resolvedRoleId || !currentRole
   const hasUnknownSkills = unknownSkillIds.length > 0
 
   if (isRoleInvalid || hasUnknownSkills) {
@@ -430,10 +436,10 @@ function SkillAnalysisContent() {
       <div className="space-y-6 max-w-3xl mx-auto pb-12">
         <PageHeader
           title="Skill Analysis"
-          description="Your skills compared with synthetic job-posting demand for the role you chose."
-          showSyntheticBadge={true}
+          standfirst="Your skills compared with synthetic job-posting demand for the role you chose."
+          showSyntheticBadge={false}
         />
-        <SectionCard title="Invalid Request">
+        <div className="rounded-2xl border border-border bg-card p-6 text-center space-y-4">
           <EmptyState
             title={
               isRoleInvalid
@@ -442,53 +448,59 @@ function SkillAnalysisContent() {
             }
             description={
               isRoleInvalid
-                ? "Please choose a target career role to view your skill readiness analysis."
+                ? "Choose a target role and pick your skills on Skill Profile to see your readiness analysis."
                 : `The URL contains unrecognized skill IDs (${unknownSkillIds.join(
                     ", "
                   )}). Please select skills from the catalog.`
             }
           />
-          <div className="mt-4 flex justify-center">
-            <Button
-              render={<Link href="/student/describe-myself" />}
-              nativeButton={false}
-              className="bg-teal-600 hover:bg-teal-700 text-white"
+          <div className="flex justify-center">
+            <Link
+              href="/student/describe-myself"
+              className="min-h-[44px] inline-flex items-center gap-2 rounded-full bg-primary px-5 py-2 text-xs font-semibold text-primary-foreground shadow-resting hover:opacity-95"
             >
-              <ArrowLeft className="mr-2 h-4 w-4" /> Go to Skill Profile
-            </Button>
+              <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+              <span>Go to Skill Profile</span>
+            </Link>
           </div>
-        </SectionCard>
+        </div>
       </div>
     )
   }
 
   return (
-    <div className="space-y-8 max-w-7xl mx-auto pb-12 animate-page-enter">
-      {/* Page Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-        <PageHeader
-          title="Skill Analysis"
-          description="Your skills compared with synthetic job-posting demand for the role you chose."
-          showSyntheticBadge={true}
-        />
-        <Button
-          render={<Link href="/student/describe-myself" />}
-          nativeButton={false}
-          variant="outline"
-          size="sm"
-          className="self-start sm:self-auto shrink-0"
-        >
-          <ArrowLeft className="mr-1 h-4 w-4" /> Edit Profile
-        </Button>
-      </div>
+    <div className="space-y-7 pb-12 animate-page-enter">
+      {/* Page Header with Edit Profile Action */}
+      <PageHeader
+        title="Skill Analysis"
+        standfirst="Your selected skills compared with synthetic job-posting demand, alternative roles, and training courses."
+        showSyntheticBadge={false}
+        meta={
+          profileSource === "saved"
+            ? "Loaded from your saved Skill Profile on this device"
+            : undefined
+        }
+        actions={
+          <Link
+            href="/student/describe-myself"
+            className="min-h-[44px] inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-4 text-xs font-medium text-foreground hover:border-primary/40 hover:bg-muted/50 transition-colors"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>Edit Profile</span>
+          </Link>
+        }
+      />
 
-      {/* SECTION 1: Readiness for <role name> */}
-      <SectionCard title={`1. Readiness for ${currentRole.name}`}>
+      {/* SECTION 1: Hero Readiness Ring + Subtle Blue Tint Focal Panel */}
+      <section className="rounded-2xl border border-primary/20 bg-positive-subtle/50 p-5 sm:p-7 shadow-resting">
         {roleDataLoading ? (
-          <div className="space-y-3">
-            <Skeleton className="h-10 w-32" />
-            <Skeleton className="h-4 w-3/4" />
-            <Skeleton className="h-3 w-1/2" />
+          <div className="flex flex-col md:flex-row items-center gap-6">
+            <Skeleton className="h-36 w-36 rounded-full shrink-0" />
+            <div className="flex-1 space-y-3 w-full">
+              <Skeleton className="h-6 w-3/4" />
+              <Skeleton className="h-4 w-1/2" />
+              <Skeleton className="h-12 w-full rounded-xl" />
+            </div>
           </div>
         ) : roleDataError ? (
           <ErrorState message={roleDataError} onRetry={loadRoleDemandData} />
@@ -498,45 +510,55 @@ function SkillAnalysisContent() {
             description="No top skills demand recorded for this role in the synthetic dataset."
           />
         ) : (
-          <div className="space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-baseline gap-4">
-              <div className="text-4xl font-extrabold tracking-tight text-teal-600 dark:text-teal-400 font-mono">
-                {readinessPct.toFixed(1)}%
-              </div>
-              <div className="text-sm text-foreground font-medium">
-                {coveredTop15.length} of {top15.length} skills covered
-              </div>
-            </div>
-
-            {/* Readiness progress bar */}
-            <ProgressBar
-              value={readinessPct}
-              className="h-2 w-full rounded-full bg-muted overflow-hidden"
-              barClassName="h-full bg-teal-600 rounded-full"
-              label={`Readiness score for ${currentRole.name}`}
+          <div className="flex flex-col md:flex-row items-center md:items-start gap-6 sm:gap-8">
+            <ReadinessRing
+              percentage={readinessPct}
+              label={`Readiness for ${currentRole.name}`}
+              caption={`${coveredCount} of ${totalCount} skills`}
             />
 
-            {/* Formula line */}
-            <div className="p-3 rounded-lg border border-border/70 bg-muted/20 text-xs text-muted-foreground font-mono">
-              Formula: (Covered Top-{top15.length} Demand Share: {(coveredTop15Share * 100).toFixed(1)}% / Total Top-{top15.length} Demand Share: {(totalTop15Share * 100).toFixed(1)}%) × 100 = {readinessPct.toFixed(1)}%
-            </div>
+            <div className="flex-1 space-y-4 w-full">
+              <FindingHeadline
+                kicker={`Readiness for ${currentRole.name}`}
+                sentence={readinessSentence}
+              >
+                <SourceCaption
+                  scope={currentRole.name}
+                  window={
+                    trends?.latestWindow
+                      ? `${trends.latestWindow.from} – ${trends.latestWindow.to}`
+                      : "Latest 3-month window"
+                  }
+                  note="Weighted by employer demand share"
+                />
+              </FindingHeadline>
 
-            <p className="text-xs text-muted-foreground">
-              Based on top {top15.length} skills demanded in job postings for {currentRole.name}. 0% is an accurate assessment when none of the top {top15.length} demanded skills are selected.
-            </p>
+              <div className="rounded-xl bg-muted/60 px-4 py-3 text-xs text-muted-foreground space-y-1">
+                <div className="font-mono text-[11px] text-foreground break-words">
+                  Formula: (Covered Top-{totalCount} Share: {(coveredTop15Share * 100).toFixed(1)}% / Total Top-
+                  {totalCount} Share: {(totalTop15Share * 100).toFixed(1)}%) &times; 100 ={" "}
+                  {readinessPct.toFixed(1)}%
+                </div>
+                <p className="text-[11px]">
+                  Based on top {totalCount} skills demanded in job postings for {currentRole.name}. 0% is accurate when none of those top skills are selected.
+                </p>
+              </div>
+            </div>
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      {/* SECTION 2: Skills you have and Missing skills */}
-      <SectionCard
-        title="2. Skills Breakdown"
-        subtitle={`Skills you possess vs missing skills among the top ${top15.length} demand for ${currentRole.name}.`}
-      >
+      {/* SECTION 2: Skills You Have vs Missing Skills (Pill groups) */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="Skills breakdown"
+          subtitle={`Your covered and missing skills among the top ${totalCount} demanded for ${currentRole.name}.`}
+        />
+
         {roleDataLoading ? (
           <div className="grid gap-6 md:grid-cols-2">
-            <Skeleton className="h-48 w-full" />
-            <Skeleton className="h-48 w-full" />
+            <Skeleton className="h-44 w-full rounded-2xl" />
+            <Skeleton className="h-44 w-full rounded-2xl" />
           </div>
         ) : roleDataError ? (
           <ErrorState message={roleDataError} onRetry={loadRoleDemandData} />
@@ -546,85 +568,70 @@ function SkillAnalysisContent() {
             description="No skills data available for this role."
           />
         ) : (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="grid gap-6 md:grid-cols-2">
               {/* Skills you have */}
-              <div className="rounded-lg border border-border/80 bg-card p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Skills you have ({coveredTop15.length})
-                  </h3>
-                  <span className="text-[11px] text-muted-foreground font-mono">
-                    Top-{top15.length} Demand
-                  </span>
-                </div>
-
+              <div className="rounded-2xl border border-primary/20 bg-positive-subtle/60 p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-positive-foreground">
+                  Skills you have ({coveredTop15.length})
+                </h3>
                 {coveredTop15.length === 0 ? (
-                  <p className="text-xs text-muted-foreground italic py-4 text-center">
-                    You have not selected any of the top {top15.length} skills for this role.
+                  <p className="text-xs text-muted-foreground py-2">
+                    You have not selected any of the top {totalCount} skills for this role.
                   </p>
                 ) : (
-                  <div className="divide-y divide-border/60">
+                  <div className="flex flex-wrap gap-2">
                     {coveredTop15.map((s) => (
-                      <div
+                      <span
                         key={s.skillId}
-                        className="py-2 flex items-center justify-between text-xs"
+                        className="inline-flex items-center gap-2 rounded-full border-2 border-primary bg-positive-subtle px-3.5 py-2 text-xs font-medium text-positive-foreground shadow-resting"
                       >
-                        <div className="flex items-center gap-2">
-                          <Check className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                          <span className="font-medium text-foreground">
-                            {s.name}
-                          </span>
-                        </div>
-                        <span className="font-mono text-muted-foreground tabular-nums">
+                        <Check className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                        <span className="font-semibold text-foreground">{s.name}</span>
+                        <span className="font-mono text-[11px] tabular-nums">
                           {(s.share * 100).toFixed(1)}%
                         </span>
-                      </div>
+                      </span>
                     ))}
                   </div>
                 )}
               </div>
 
               {/* Missing skills */}
-              <div className="rounded-lg border border-border/80 bg-card p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-border/60 pb-2">
-                  <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Missing skills ({missingTop15.length})
-                  </h3>
-                  <span className="text-[11px] text-muted-foreground font-mono">
-                    Demand & Trend
-                  </span>
-                </div>
-
+              <div className="rounded-2xl border border-border bg-card/85 p-4 space-y-3">
+                <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Missing skills ({missingTop15.length})
+                </h3>
                 {missingTop15.length === 0 ? (
-                  <p className="text-xs text-teal-600 dark:text-teal-400 font-medium py-4 text-center">
-                    Great job! You have covered all top ${top15.length} skills for this role.
+                  <p className="text-xs font-medium text-positive-foreground py-3 border-y border-border/70">
+                    You have covered all top {totalCount} skills for this role.
                   </p>
                 ) : (
-                  <div className="divide-y divide-border/60">
+                  <div className="flex flex-wrap gap-2">
                     {missingTop15.map((s) => {
                       const trendItem = trendMap.get(s.skillId)
-                      const lowSample = isLowSample(trendItem?.postingsLatest)
+                      const lowSample = isLowSample(
+                        trendItem?.postingsLatest,
+                        trends?.minPostings || LOW_SAMPLE_THRESHOLD
+                      )
                       return (
-                        <div
+                        <span
                           key={s.skillId}
-                          className="py-2 flex items-center justify-between text-xs"
+                          className="inline-flex flex-wrap items-center gap-2 rounded-full border border-border bg-card px-3.5 py-2 text-xs text-foreground"
                         >
-                          <span className="text-foreground">{s.name}</span>
-                          <div className="flex items-center gap-2">
-                            {trendItem && (
-                              <DeltaBadge
-                                value={trendItem.change}
-                                size="sm"
-                                showLabel={false}
-                              />
-                            )}
-                            {lowSample && <LowSampleBadge />}
-                            <span className="font-mono text-muted-foreground tabular-nums">
-                              {(s.share * 100).toFixed(1)}%
-                            </span>
-                          </div>
-                        </div>
+                          <span className="font-medium">{s.name}</span>
+                          <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            {(s.share * 100).toFixed(1)}%
+                          </span>
+                          {trendItem && (
+                            <DeltaBadge
+                              value={trendItem.change}
+                              size="sm"
+                              showLabel={false}
+                            />
+                          )}
+                          {lowSample && <LowSampleBadge />}
+                        </span>
                       )
                     })}
                   </div>
@@ -632,20 +639,21 @@ function SkillAnalysisContent() {
               </div>
             </div>
 
-            {/* Other skills listed by student that are not in top 15 */}
+            {/* Other skills listed by student outside top 15 */}
             {otherSelectedSkills.length > 0 && (
-              <div className="rounded-lg border border-border/80 bg-muted/15 p-4 space-y-2">
+              <div className="rounded-2xl border border-border/80 bg-muted/30 p-4 space-y-2">
                 <h3 className="text-xs font-semibold text-foreground">
-                  Other skills you listed that are not in this role&apos;s top {top15.length}:
+                  Other skills you listed outside this role&apos;s top {totalCount}
                 </h3>
-                <p className="text-[11px] text-muted-foreground">
-                  These skills are not among the top {top15.length} most demanded in job postings for {currentRole.name}. They are preserved here and not dropped:
+                <p className="text-xs text-muted-foreground">
+                  These skills are not among the top {totalCount} most demanded in job postings for{" "}
+                  {currentRole.name}. They stay preserved here:
                 </p>
                 <div className="flex flex-wrap gap-1.5 pt-1">
                   {otherSelectedSkills.map((s) => (
                     <span
                       key={s.id}
-                      className="inline-flex items-center rounded-md bg-muted px-2.5 py-1 text-xs text-muted-foreground border border-border/60"
+                      className="inline-flex items-center rounded-full bg-card px-3 py-1 text-xs text-muted-foreground border border-border"
                     >
                       {s.name}
                     </span>
@@ -655,77 +663,184 @@ function SkillAnalysisContent() {
             )}
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      {/* SECTION 3: What to learn next */}
-      <SectionCard
-        title="3. What to learn next"
-        subtitle="Priority roadmap of missing top skills ranked by market demand."
-      >
+      <SectionRule />
+
+      {/* SECTION 3: Learning Path */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="What to learn next"
+          subtitle="Missing top skills grouped into three stops by employer demand share descending (ties broken by skill ID)."
+        />
+
         {roleDataLoading ? (
           <div className="space-y-2">
             {Array.from({ length: 5 }).map((_, i) => (
-              <Skeleton key={i} className="h-8 w-full" />
+              <Skeleton key={i} className="h-10 w-full rounded-xl" />
             ))}
           </div>
         ) : roleDataError ? (
           <ErrorState message={roleDataError} onRetry={loadRoleDemandData} />
-        ) : whatToLearnNext.length === 0 ? (
+        ) : learningPathStops.length === 0 ? (
           <EmptyState
-            title="No skill gaps!"
-            description={`You have already acquired all top ${top15.length} skills demanded for this role.`}
+            title="No skill gaps"
+            description={`You have already acquired all top ${totalCount} skills demanded for this role.`}
+            icon={CheckCircle2}
           />
         ) : (
-          <div className="space-y-3">
-            <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
-              {whatToLearnNext.map((s, idx) => {
-                const trendItem = trendMap.get(s.skillId)
-                const lowSample = isLowSample(trendItem?.postingsLatest)
+          <LearningPathTimeline
+            stops={learningPathStops}
+            trendLookup={(skill) => trendMap.get(skill.skillId)}
+            isLowSampleCheck={(postings) =>
+              isLowSample(postings, trends?.minPostings || LOW_SAMPLE_THRESHOLD)
+            }
+          />
+        )}
+      </section>
+
+      <SectionRule />
+
+      {/* SECTION 4: Closest Roles (Open ranked rows + layout-animated scaleX bars, no table) */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="Closest roles"
+          subtitle="Every tracked role ranked by how well your selected skills fit its top 15 requirements. Select any role to switch your analysis."
+        />
+
+        {roleFitsLoading ? (
+          <div className="space-y-2.5" aria-live="polite">
+            <p className="text-xs font-medium text-muted-foreground">
+              Comparing your skills across all {roles.length} roles...
+            </p>
+            {Array.from({ length: 6 }).map((_, i) => (
+              <Skeleton key={i} className="h-12 w-full rounded-xl" />
+            ))}
+          </div>
+        ) : roleFitsError ? (
+          <ErrorState message={roleFitsError} onRetry={loadRoleFits} />
+        ) : roleFits.length === 0 ? (
+          <EmptyState
+            title="No role fits"
+            description="Unable to compute role comparisons."
+          />
+        ) : (
+          <div className="space-y-4">
+            <FindingHeadline kicker="Best Overall Role Fit" sentence={closestRoleHeadline}>
+              <SourceCaption
+                scope={`${roleFits.length} tracked roles`}
+                note="Common transferable skills appear across many roles, so readiness scores can overlap"
+              />
+            </FindingHeadline>
+
+            <div className="divide-y divide-border/70 border-y border-border/70">
+              {roleFits.map((r, idx) => {
+                const isSelected = String(r.roleId) === resolvedRoleId
+                const barFraction = Math.min(1, Math.max(0, r.readinessPct / 100))
+
                 return (
-                  <div
-                    key={s.skillId}
-                    className="p-3 flex items-center justify-between text-xs hover:bg-muted/30 transition-colors"
+                  <motion.button
+                    key={r.roleId}
+                    type="button"
+                    layout={!reducedMotion}
+                    transition={{ duration: reducedMotion ? 0 : 0.25, ease: "easeOut" }}
+                    onClick={() => {
+                      const nextSkills = selectedSkillIds.join(",")
+                      router.push(
+                        `/student/skill-analysis?role=${r.roleId}&skills=${encodeURIComponent(
+                          nextSkills
+                        )}`
+                      )
+                    }}
+                    aria-current={isSelected ? "true" : undefined}
+                    className={`w-full min-h-[54px] text-left py-3 px-3 -mx-3 rounded-xl transition-colors duration-120 flex flex-col sm:flex-row sm:items-center gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                      isSelected
+                        ? "bg-primary/[0.08] border-l-2 border-l-primary pl-3.5"
+                        : "hover:bg-primary/[0.04]"
+                    }`}
                   >
-                    <div className="flex items-center gap-3">
-                      <span className="flex h-5 w-5 items-center justify-center rounded-full bg-muted text-[11px] font-mono font-medium text-muted-foreground">
+                    <div className="flex items-baseline gap-2.5 min-w-0 sm:w-5/12">
+                      <span className="w-5 shrink-0 font-mono text-[11px] font-medium text-muted-foreground tabular-nums">
                         {idx + 1}
                       </span>
-                      <span className="font-medium text-foreground">{s.name}</span>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-semibold text-sm text-foreground break-words">
+                            {r.name}
+                          </span>
+                          {isSelected && (
+                            <span className="rounded-full bg-positive-subtle border border-primary/30 px-2 py-0.5 text-[10px] font-semibold uppercase text-positive-foreground">
+                              Selected
+                            </span>
+                          )}
+                        </div>
+                        <span className="text-xs text-muted-foreground">{r.sector}</span>
+                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2.5">
-                      {trendItem && (
-                        <DeltaBadge
-                          value={trendItem.change}
-                          size="sm"
-                          showLabel={false}
+                    {/* Readiness Bar */}
+                    <div className="flex-1 flex items-center gap-3 min-w-0">
+                      <div
+                        className="flex-1 h-2.5 rounded-full bg-muted overflow-hidden"
+                        aria-hidden="true"
+                      >
+                        <motion.div
+                          style={{ transformOrigin: "left center" }}
+                          initial={reducedMotion ? { scaleX: barFraction } : { scaleX: 0 }}
+                          animate={{ scaleX: barFraction }}
+                          transition={{
+                            duration: reducedMotion ? 0 : 0.4,
+                            ease: "easeOut",
+                          }}
+                          className={`h-full w-full rounded-full ${
+                            isSelected ? "bg-primary" : "bg-primary/65"
+                          }`}
                         />
-                      )}
-                      {lowSample && <LowSampleBadge />}
-                      <span className="font-mono text-muted-foreground tabular-nums font-medium">
-                        {(s.share * 100).toFixed(1)}% share
-                      </span>
+                      </div>
+
+                      <div className="flex items-baseline gap-2.5 shrink-0 text-right">
+                        {r.status === "ok" ? (
+                          <>
+                            <span className="text-xs font-mono text-muted-foreground tabular-nums">
+                              {r.coveredCount}/{r.totalCount}
+                            </span>
+                            <span className="font-serif text-sm font-bold tabular-nums text-foreground w-14">
+                              {r.readinessPct.toFixed(1)}%
+                            </span>
+                          </>
+                        ) : (
+                          <span className="text-xs text-negative-foreground">unavailable</span>
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </motion.button>
                 )
               })}
             </div>
-            <p className="text-[11px] text-muted-foreground italic">
-              Skills ordered by employer demand share in descending order (ties broken alphabetically).
+
+            <p className="text-xs text-muted-foreground">
+              Share of each role&apos;s demand that your skills cover. Common soft skills appear in many roles, so scores overlap.
             </p>
           </div>
         )}
-      </SectionCard>
+      </section>
 
-      {/* SECTION 4: Courses that cover this role */}
-      <SectionCard
-        title="4. Courses that cover this role"
-        subtitle={`Catalog courses linked to ${currentRole.name}, ranked by overall role coverage score.`}
-      >
+      <SectionRule />
+
+      {/* SECTION 5: Courses Covering This Role */}
+      <section className="space-y-4">
+        <SectionHeader
+          title="Courses that cover this role"
+          subtitle={`Training courses linked to ${currentRole.name}, ranked by overall role coverage score.`}
+        />
+
         {alignmentsLoading ? (
-          <div className="space-y-3">
+          <div className="space-y-3" aria-live="polite">
+            <p className="text-xs font-medium text-muted-foreground">
+              Checking courses...
+            </p>
             {Array.from({ length: 4 }).map((_, i) => (
-              <Skeleton key={i} className="h-16 w-full" />
+              <Skeleton key={i} className="h-16 w-full rounded-xl" />
             ))}
           </div>
         ) : alignmentsError ? (
@@ -737,170 +852,85 @@ function SkillAnalysisContent() {
           />
         ) : (
           <div className="space-y-3">
-            <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
-              {linkedAlignments.map((a) => {
+            <div className="divide-y divide-border/70 border-y border-border/70">
+              {linkedAlignments.map((a, idx) => {
                 const courseInfo = courseDetailsMap.get(a.courseId)
                 const missingTaughtCount = a.coveredSkills.filter((cs) =>
                   missingSkillIdsSet.has(cs.skillId)
                 ).length
+                const coverage = Math.min(100, Math.max(0, a.coverageScore ?? 0))
 
                 return (
-                  <button
+                  <motion.button
                     key={a.courseId}
                     type="button"
+                    initial={reducedMotion ? false : { opacity: 0, y: 6 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{
+                      duration: reducedMotion ? 0 : 0.2,
+                      delay: reducedMotion || idx >= 8 ? 0 : idx * 0.03,
+                    }}
                     onClick={() => {
                       setSelectedAlignment(a)
                       setIsDrawerOpen(true)
                     }}
-                    className="w-full text-left p-3.5 hover:bg-muted/40 transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3"
+                    className="w-full min-h-[56px] text-left py-3.5 px-3 -mx-3 rounded-xl hover:bg-primary/[0.05] transition-colors flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   >
                     <div className="space-y-1">
-                      <div className="flex items-center gap-2">
-                        <BookOpen className="h-4 w-4 text-teal-600 shrink-0" />
-                        <span className="text-xs font-semibold text-foreground">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <BookOpen className="h-4 w-4 text-primary shrink-0" aria-hidden="true" />
+                        <span className="text-sm font-semibold text-foreground">
                           {a.courseName}
                         </span>
-                      </div>
-                      <div className="text-[11px] text-muted-foreground flex items-center gap-2">
                         {courseInfo && (
-                          <span>
-                            {courseInfo.sector} · {courseInfo.durationWeeks} weeks
+                          <span className="text-[11px] text-muted-foreground">
+                            {courseInfo.sector} &middot; {courseInfo.durationWeeks} weeks
                           </span>
                         )}
-                        <span>·</span>
-                        <span className="font-medium text-teal-600 dark:text-teal-400">
-                          Teaches {missingTaughtCount} of your missing skills
-                        </span>
+                      </div>
+                      <div className="text-xs font-medium text-positive-foreground">
+                        Teaches {missingTaughtCount} of your missing skills
                       </div>
                     </div>
 
                     <div className="flex items-center gap-3 self-end sm:self-center shrink-0">
                       <div className="flex flex-col items-end gap-1">
-                        <span className="font-mono text-xs font-semibold text-foreground">
-                          {(a.coverageScore ?? 0).toFixed(1)}% coverage
+                        <span className="font-serif text-sm font-bold text-foreground tabular-nums">
+                          {coverage.toFixed(1)}% coverage
                         </span>
-                        <ProgressBar
-                          value={a.coverageScore ?? 0}
-                          className="w-24 h-1.5 rounded-full bg-muted overflow-hidden"
-                          barClassName="h-full bg-teal-600 rounded-full"
-                          label={`${a.courseName} coverage score`}
-                        />
+                        <div
+                          className="w-24 h-2 rounded-full bg-muted overflow-hidden"
+                          aria-hidden="true"
+                        >
+                          <motion.div
+                            style={{ transformOrigin: "left center" }}
+                            initial={
+                              reducedMotion ? { scaleX: coverage / 100 } : { scaleX: 0 }
+                            }
+                            animate={{ scaleX: coverage / 100 }}
+                            transition={{
+                              duration: reducedMotion ? 0 : 0.4,
+                              ease: "easeOut",
+                            }}
+                            className="h-full w-full bg-primary rounded-full"
+                          />
+                        </div>
                       </div>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground" />
+                      <ChevronRight
+                        className="h-4 w-4 text-muted-foreground shrink-0"
+                        aria-hidden="true"
+                      />
                     </div>
-                  </button>
+                  </motion.button>
                 )
               })}
             </div>
-            <p className="text-[11px] text-muted-foreground italic">
+            <p className="text-xs text-muted-foreground">
               Coverage ignores the taught level of a skill. Courses come from the synthetic catalogue.
             </p>
           </div>
         )}
-      </SectionCard>
-
-      {/* SECTION 5: How your skills fit every role */}
-      <SectionCard
-        title="5. How your skills fit every role"
-        subtitle="Compare your current skill readiness across all roles in the catalog. Click any row to analyze that role."
-      >
-        {roleFitsLoading ? (
-          <div className="space-y-2">
-            {Array.from({ length: 6 }).map((_, i) => (
-              <Skeleton key={i} className="h-10 w-full" />
-            ))}
-          </div>
-        ) : roleFitsError ? (
-          <ErrorState message={roleFitsError} onRetry={loadRoleFits} />
-        ) : roleFits.length === 0 ? (
-          <EmptyState
-            title="No role fits"
-            description="Unable to compute role comparisons."
-          />
-        ) : (
-          <div className="space-y-3">
-            <div className="overflow-x-auto rounded-md border border-border bg-card">
-              <table className="w-full text-left text-xs">
-                <thead className="sticky top-0 bg-card border-b border-border text-muted-foreground font-medium z-10">
-                  <tr>
-                    <th className="p-3">Role</th>
-                    <th className="p-3">Sector</th>
-                    <th className="p-3 text-right">Readiness %</th>
-                    <th className="p-3 text-right">Covered Skills</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-border">
-                  {roleFits.map((r) => {
-                    const isSelected = String(r.roleId) === roleParam
-                    return (
-                      <tr
-                        key={r.roleId}
-                        onClick={() => {
-                          router.push(
-                            `/student/skill-analysis?role=${r.roleId}&skills=${encodeURIComponent(
-                              skillsParam || ""
-                            )}`
-                          )
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault()
-                            router.push(
-                              `/student/skill-analysis?role=${r.roleId}&skills=${encodeURIComponent(
-                                skillsParam || ""
-                              )}`
-                            )
-                          }
-                        }}
-                        role="button"
-                        tabIndex={0}
-                        aria-selected={isSelected}
-                        className={`cursor-pointer transition-colors duration-120 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 ${
-                          isSelected
-                            ? "bg-teal-500/10 font-medium hover:bg-teal-500/15"
-                            : "hover:bg-muted/50"
-                        }`}
-                      >
-                        <td className="p-3 text-foreground flex items-center gap-2">
-                          {isSelected && (
-                            <span className="h-1.5 w-1.5 rounded-full bg-teal-600" />
-                          )}
-                          <span>{r.name}</span>
-                          {isSelected && (
-                            <span className="text-[10px] uppercase font-bold text-teal-700 dark:text-teal-400 bg-teal-500/20 px-1.5 py-0.5 rounded">
-                              Selected
-                            </span>
-                          )}
-                        </td>
-                        <td className="p-3 text-muted-foreground">{r.sector}</td>
-                        <td className="p-3 text-right font-mono tabular-nums">
-                          {r.status === "ok" ? (
-                            <span className={isSelected ? "font-bold text-teal-700 dark:text-teal-400" : ""}>
-                              {r.readinessPct.toFixed(1)}%
-                            </span>
-                          ) : (
-                            <span className="text-destructive">unavailable</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-right font-mono text-muted-foreground tabular-nums">
-                          {r.status === "ok" ? (
-                            `${r.coveredCount} / ${r.totalCount}`
-                          ) : (
-                            <span className="text-destructive">—</span>
-                          )}
-                        </td>
-                      </tr>
-                    )
-                  })}
-                </tbody>
-              </table>
-            </div>
-            <p className="text-[11px] text-muted-foreground italic">
-              Share of each role&apos;s demand that your skills cover. Common soft skills appear in many roles, so scores overlap.
-            </p>
-          </div>
-        )}
-      </SectionCard>
+      </section>
 
       {/* Course Detail Drawer */}
       <Drawer
@@ -915,8 +945,7 @@ function SkillAnalysisContent() {
       >
         {selectedAlignment && (
           <div className="space-y-6 text-sm">
-            {/* Summary Banner */}
-            <div className="rounded-lg border border-border bg-muted/30 p-3.5 space-y-2">
+            <div className="rounded-xl border border-primary/20 bg-positive-subtle/50 p-3.5 space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-xs text-muted-foreground">Target Role</span>
                 <span className="font-medium text-foreground">
@@ -924,19 +953,15 @@ function SkillAnalysisContent() {
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  Role Coverage Score
-                </span>
-                <span className="font-mono font-semibold text-teal-600 dark:text-teal-400">
+                <span className="text-xs text-muted-foreground">Role Coverage Score</span>
+                <span className="font-serif text-base font-bold text-primary">
                   {(selectedAlignment.coverageScore ?? 0).toFixed(1)}%
                 </span>
               </div>
               <div className="flex items-center justify-between">
-                <span className="text-xs text-muted-foreground">
-                  Postings Analyzed
-                </span>
+                <span className="text-xs text-muted-foreground">Postings Analyzed</span>
                 <span className="font-mono text-xs text-muted-foreground">
-                  {selectedAlignment.postingsInScope.toLocaleString()}
+                  {selectedAlignment.postingsInScope.toLocaleString("en-IN")}
                 </span>
               </div>
             </div>
@@ -951,11 +976,11 @@ function SkillAnalysisContent() {
               </h3>
 
               {selectedAlignment.coveredSkills.length === 0 ? (
-                <p className="text-xs text-muted-foreground italic">
+                <p className="text-xs text-muted-foreground">
                   None of the top skills for this role are taught in this course.
                 </p>
               ) : (
-                <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
+                <div className="divide-y divide-border/60 rounded-xl border border-border bg-card">
                   {selectedAlignment.coveredSkills.map((s) => {
                     const isMissingForStudent = missingSkillIdsSet.has(s.skillId)
                     return (
@@ -963,13 +988,11 @@ function SkillAnalysisContent() {
                         key={s.skillId}
                         className="p-2.5 flex items-center justify-between text-xs"
                       >
-                        <div className="flex items-center gap-2">
-                          <Check className="h-3.5 w-3.5 text-teal-600 shrink-0" />
-                          <span className="font-medium text-foreground">
-                            {s.name}
-                          </span>
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <Check className="h-3.5 w-3.5 text-primary shrink-0" aria-hidden="true" />
+                          <span className="font-medium text-foreground">{s.name}</span>
                           {isMissingForStudent && (
-                            <span className="px-1.5 py-0.5 rounded bg-teal-500/10 text-teal-700 dark:text-teal-300 text-[10px]">
+                            <span className="px-2 py-0.5 rounded-full bg-positive-subtle text-positive-foreground text-[10px] font-medium">
                               closes your gap
                             </span>
                           )}
@@ -994,11 +1017,11 @@ function SkillAnalysisContent() {
               </h3>
 
               {selectedAlignment.missingSkills.length === 0 ? (
-                <p className="text-xs text-muted-foreground italic">
+                <p className="text-xs text-muted-foreground">
                   This course covers all top skills for the role.
                 </p>
               ) : (
-                <div className="divide-y divide-border/60 rounded-md border border-border bg-card">
+                <div className="divide-y divide-border/60 rounded-xl border border-border bg-card">
                   {selectedAlignment.missingSkills.map((s) => (
                     <div
                       key={s.skillId}
@@ -1014,7 +1037,7 @@ function SkillAnalysisContent() {
               )}
             </div>
 
-            <p className="text-[11px] text-muted-foreground italic pt-2">
+            <p className="text-[11px] text-muted-foreground pt-2">
               Coverage ignores the taught level of a skill.
             </p>
           </div>
@@ -1026,10 +1049,10 @@ function SkillAnalysisContent() {
 
 function SkillAnalysisSkeleton() {
   return (
-    <div className="space-y-6 max-w-7xl mx-auto pb-12">
+    <div className="space-y-6 pb-12">
       <Skeleton className="h-8 w-48" />
       <Skeleton className="h-4 w-96" />
-      <Skeleton className="h-64 w-full" />
+      <Skeleton className="h-64 w-full rounded-2xl" />
     </div>
   )
 }

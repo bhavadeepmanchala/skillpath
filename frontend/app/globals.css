@@ -148,7 +148,9 @@
   --duration-hover: 120ms;
 }
 
-[data-mood="policy"] {
+/* Policy & Student moods share one canonical colour palette (distinguished by student radii & layout) */
+[data-mood="policy"],
+[data-mood="student"] {
   color-scheme: light;
   --background: #f8fafc; /* Cool paper-white */
   --surface: #ffffff;
@@ -208,61 +210,8 @@
   --radius: 0.5rem;
 }
 
+/* Student mood inherits all colour tokens above and overrides radii only */
 [data-mood="student"] {
-  color-scheme: light;
-  --background: #faf7f2; /* Cream background */
-  --surface: #ffffff;
-  --card: #ffffff;
-  --card-foreground: #1c1917; /* Warm ink */
-  --popover: #ffffff;
-  --popover-foreground: #1c1917;
-  --foreground: #1c1917;
-  --ink: #1c1917;
-  --muted-ink: #57534e;
-  --muted: #f5f2eb;
-  --muted-foreground: #57534e;
-  --border: #e7e5e4;
-  --input: #e7e5e4;
-  --primary: #0f766e; /* Editorial teal accent */
-  --primary-foreground: #ffffff;
-  --secondary: #f5f2eb;
-  --secondary-foreground: #292524;
-  --accent: #0f766e;
-  --accent-foreground: #ffffff;
-
-  /* Editorial feedback */
-  --attention: #92400e;
-  --attention-subtle: #fef3c7;
-  --attention-foreground: #78350f;
-  --warning: #92400e;
-  --warning-subtle: #fef3c7;
-  --warning-foreground: #78350f;
-  --positive: #0f766e;
-  --positive-subtle: #f0fdfa;
-  --positive-foreground: #115e59;
-  --negative: #92400e;
-  --negative-subtle: #fef3c7;
-  --negative-foreground: #78350f;
-  --ring: #0f766e;
-
-  /* Charts */
-  --chart-1: #0f766e;
-  --chart-2: #b45309;
-  --chart-3: #2563eb;
-  --chart-4: #64748b;
-  --chart-5: #78350f;
-
-  /* Sidebar */
-  --sidebar: #1c1917;
-  --sidebar-foreground: #faf7f2;
-  --sidebar-primary: #0f766e;
-  --sidebar-primary-foreground: #ffffff;
-  --sidebar-accent: #292524;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #292524;
-  --sidebar-ring: #0f766e;
-
-  /* Slightly softer radii for student mood */
   --radius-sm: 0.375rem;
   --radius-md: 0.625rem;
   --radius-lg: 0.875rem;

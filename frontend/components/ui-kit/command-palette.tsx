@@ -16,6 +16,7 @@ import {
   Loader2,
   AlertTriangle,
   RefreshCw,
+  CheckCircle2,
 } from "lucide-react"
 import {
   fetchSkills,
@@ -25,15 +26,23 @@ import {
 } from "@/lib/demand-api"
 import {
   POLICY_PAGE_ENTRIES,
+  STUDENT_PAGE_ENTRIES,
   searchPaletteEntries,
   type PaletteEntry,
   type PaletteGroup,
 } from "@/lib/palette-search"
+import {
+  STUDENT_TARGET_ROLE_STORAGE_KEY,
+  addSkillToSavedProfile,
+  readStudentProfile,
+} from "@/lib/student"
 import { usePrefersReducedMotion } from "./motion-hooks"
 
 export interface CommandPaletteProps {
   isOpen: boolean
   onClose: () => void
+  mode?: "policy" | "student"
+  onStudentAction?: (message: string) => void
 }
 
 function getGroupIcon(group: PaletteGroup) {
@@ -51,16 +60,24 @@ function getGroupIcon(group: PaletteGroup) {
   }
 }
 
-export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
+export function CommandPalette({
+  isOpen,
+  onClose,
+  mode = "policy",
+  onStudentAction,
+}: CommandPaletteProps) {
   const router = useRouter()
   const reducedMotion = usePrefersReducedMotion()
   const [mounted, setMounted] = useState(false)
   const [query, setQuery] = useState("")
-  const [entries, setEntries] = useState<PaletteEntry[]>(POLICY_PAGE_ENTRIES)
+  const [entries, setEntries] = useState<PaletteEntry[]>(
+    mode === "student" ? STUDENT_PAGE_ENTRIES : POLICY_PAGE_ENTRIES
+  )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [loadedOnce, setLoadedOnce] = useState(false)
   const [activeIndex, setActiveIndex] = useState(0)
+  const [feedbackMsg, setFeedbackMsg] = useState<string | null>(null)
 
   const inputRef = useRef<HTMLInputElement | null>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
@@ -75,57 +92,100 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     setLoading(true)
     setError(null)
     try {
-      const [skills, districtRes, courses, roles] = await Promise.all([
-        fetchSkills(),
-        fetchDistricts(),
-        fetchCourses(),
-        fetchRoles(),
-      ])
+      if (mode === "student") {
+        const [skills, courses, roles] = await Promise.all([
+          fetchSkills(),
+          fetchCourses(),
+          fetchRoles(),
+        ])
 
-      const dynamicEntries: PaletteEntry[] = [
-        ...POLICY_PAGE_ENTRIES,
-        ...districtRes.districts.map((d) => ({
-          id: `district-${d.districtId}`,
-          group: "Districts" as const,
-          title: d.name,
-          subtitle: `${d.state} · District Plan & Regional Demand`,
-          keywords: [d.state, "district", "plan"],
-          href: `/policy/district-plan?district=${d.districtId}`,
-        })),
-        ...courses.map((c) => ({
-          id: `course-${c.id}`,
-          group: "Courses" as const,
-          title: c.name,
-          subtitle: `${c.sector} · Course Recommendations`,
-          keywords: [c.sector, "course", "recommendations"],
-          href: `/policy/course-recommendations?course=${c.id}`,
-        })),
-        ...roles.map((r) => ({
-          id: `role-${r.id}`,
-          group: "Roles" as const,
-          title: r.name,
-          subtitle: `${r.sector} · Skill Demand`,
-          keywords: [r.sector, "role", "occupation"],
-          href: `/policy/skill-demand?role=${r.id}`,
-        })),
-        ...skills.map((s) => ({
-          id: `skill-${s.id}`,
-          group: "Skills" as const,
-          title: s.name,
-          subtitle: `${s.category}${s.aliases?.length ? ` · ${s.aliases.join(", ")}` : ""}`,
-          keywords: [s.category, ...(s.aliases || []), "skill"],
-          href: `/policy/skill-demand?skill=${encodeURIComponent(s.name)}`,
-        })),
-      ]
+        const studentEntries: PaletteEntry[] = [
+          ...STUDENT_PAGE_ENTRIES,
+          ...roles.map((r) => ({
+            id: `student-role-${r.id}`,
+            group: "Roles" as const,
+            title: r.name,
+            subtitle: `${r.sector} · Set target role & open Career Navigator`,
+            keywords: [r.sector, "role", "occupation", "navigator"],
+            href: `/student?role=${r.id}`,
+          })),
+          ...skills.map((s) => ({
+            id: `student-skill-${s.id}`,
+            group: "Skills" as const,
+            title: s.name,
+            subtitle: `${s.category} · Add to your saved Skill Profile`,
+            keywords: [s.category, ...(s.aliases || []), "skill", "profile"],
+            href: `/student/describe-myself?addSkill=${s.id}`,
+          })),
+          ...courses.map((c) => ({
+            id: `student-course-${c.id}`,
+            group: "Courses" as const,
+            title: c.name,
+            subtitle: `${c.sector} · ${c.durationWeeks} weeks · Open Skill Analysis`,
+            keywords: [c.sector, "course", "analysis"],
+            href: `/student/skill-analysis`,
+          })),
+        ]
 
-      setEntries(dynamicEntries)
-      setLoadedOnce(true)
+        setEntries(studentEntries)
+        setLoadedOnce(true)
+      } else {
+        const [skills, districtRes, courses, roles] = await Promise.all([
+          fetchSkills(),
+          fetchDistricts(),
+          fetchCourses(),
+          fetchRoles(),
+        ])
+
+        const dynamicEntries: PaletteEntry[] = [
+          ...POLICY_PAGE_ENTRIES,
+          ...districtRes.districts.map((d) => ({
+            id: `district-${d.districtId}`,
+            group: "Districts" as const,
+            title: d.name,
+            subtitle: `${d.state} · District Plan & Regional Demand`,
+            keywords: [d.state, "district", "plan"],
+            href: `/policy/district-plan?district=${d.districtId}`,
+          })),
+          ...courses.map((c) => ({
+            id: `course-${c.id}`,
+            group: "Courses" as const,
+            title: c.name,
+            subtitle: `${c.sector} · Course Recommendations`,
+            keywords: [c.sector, "course", "recommendations"],
+            href: `/policy/course-recommendations?course=${c.id}`,
+          })),
+          ...roles.map((r) => ({
+            id: `role-${r.id}`,
+            group: "Roles" as const,
+            title: r.name,
+            subtitle: `${r.sector} · Skill Demand`,
+            keywords: [r.sector, "role", "occupation"],
+            href: `/policy/skill-demand?role=${r.id}`,
+          })),
+          ...skills.map((s) => ({
+            id: `skill-${s.id}`,
+            group: "Skills" as const,
+            title: s.name,
+            subtitle: `${s.category}${s.aliases?.length ? ` · ${s.aliases.join(", ")}` : ""}`,
+            keywords: [s.category, ...(s.aliases || []), "skill"],
+            href: `/policy/skill-demand?skill=${encodeURIComponent(s.name)}`,
+          })),
+        ]
+
+        setEntries(dynamicEntries)
+        setLoadedOnce(true)
+      }
     } catch {
-      setError("Could not load skills, districts, courses, and roles. Is the backend running?")
+      setError(
+        mode === "student"
+          ? "Could not load roles, skills, and courses. Is the backend running?"
+          : "Could not load skills, districts, courses, and roles. Is the backend running?"
+      )
     } finally {
       setLoading(false)
     }
-  }, [])
+  }, [mode])
 
   useEffect(() => {
     if (isOpen && !loadedOnce && !loading) {
@@ -141,6 +201,7 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
       }
       setQuery("")
       setActiveIndex(0)
+      setFeedbackMsg(null)
       const originalOverflow = document.body.style.overflow
       document.body.style.overflow = "hidden"
       const timer = setTimeout(() => {
@@ -176,10 +237,60 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
 
   const handleSelect = useCallback(
     (item: PaletteEntry) => {
+      if (mode === "student") {
+        if (item.id.startsWith("student-role-")) {
+          const roleId = item.id.replace("student-role-", "")
+          try {
+            window.localStorage.setItem(STUDENT_TARGET_ROLE_STORAGE_KEY, roleId)
+            window.dispatchEvent(
+              new CustomEvent("skillpath:student-role-updated", {
+                detail: { roleId },
+              })
+            )
+          } catch {
+            // ignore storage errors
+          }
+          onClose()
+          onStudentAction?.(`Target role set to ${item.title}`)
+          router.push("/student")
+          return
+        }
+
+        if (item.id.startsWith("student-skill-")) {
+          const skillId = Number(item.id.replace("student-skill-", ""))
+          const res = addSkillToSavedProfile(skillId)
+          try {
+            window.dispatchEvent(new CustomEvent("skillpath:student-profile-updated"))
+          } catch {
+            // ignore
+          }
+          const msg = res.added
+            ? `Added "${item.title}" to your saved Skill Profile.`
+            : `"${item.title}" is already in your saved Skill Profile.`
+          setFeedbackMsg(msg)
+          onStudentAction?.(msg)
+          return
+        }
+
+        if (item.id.startsWith("student-course-")) {
+          const saved = readStudentProfile()
+          onClose()
+          if (saved?.roleId) {
+            const params = new URLSearchParams()
+            params.set("role", saved.roleId)
+            params.set("skills", saved.skillIds.join(","))
+            router.push(`/student/skill-analysis?${params.toString()}`)
+          } else {
+            router.push("/student/skill-analysis")
+          }
+          return
+        }
+      }
+
       onClose()
       router.push(item.href)
     },
-    [onClose, router]
+    [mode, onClose, onStudentAction, router]
   )
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
@@ -231,10 +342,15 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
     <AnimatePresence>
       {isOpen && (
         <div
+          data-mood={mode}
           className="fixed inset-0 z-[80] flex items-start justify-center pt-[12vh] px-4"
           role="dialog"
           aria-modal="true"
-          aria-label="Search policymaker pages, skills, districts, courses, and roles"
+          aria-label={
+            mode === "student"
+              ? "Search student pages, roles, skills, and courses"
+              : "Search policymaker pages, skills, districts, courses, and roles"
+          }
           onKeyDown={handleKeyDown}
         >
           {/* Backdrop */}
@@ -267,7 +383,11 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
                 type="text"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search pages, skills, districts, courses, roles..."
+                placeholder={
+                  mode === "student"
+                    ? "Search pages, target roles, skills to add, or courses..."
+                    : "Search pages, skills, districts, courses, roles..."
+                }
                 aria-label="Search command palette"
                 className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus-visible:ring-0 focus-visible:ring-offset-0"
               />
@@ -283,6 +403,30 @@ export function CommandPalette({ isOpen, onClose }: CommandPaletteProps) {
                 <X className="h-4 w-4" />
               </button>
             </div>
+
+            {/* Feedback banner when skill is added in student mode */}
+            {feedbackMsg && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="px-4 py-2 bg-positive-subtle border-b border-positive/20 text-positive-foreground text-xs flex items-center justify-between gap-2"
+              >
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{feedbackMsg}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    router.push("/student/describe-myself")
+                  }}
+                  className="font-semibold underline underline-offset-2 shrink-0"
+                >
+                  Open Skill Profile
+                </button>
+              </div>
+            )}
 
             {/* Results / 4 states */}
             <div className="max-h-[60vh] overflow-y-auto p-2 overscroll-contain">
