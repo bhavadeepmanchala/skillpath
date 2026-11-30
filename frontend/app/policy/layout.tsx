@@ -209,12 +209,12 @@ export default function PolicyLayout({
               type="button"
               onClick={() => setPaletteOpen(true)}
               className="flex-1 max-w-md flex items-center justify-between gap-2 px-3 py-1.5 rounded-md border border-border bg-surface text-xs text-muted-foreground hover:border-foreground/30 hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              aria-label="Search skills, districts, courses (Ctrl K)"
+              aria-label="Jump to a page, skill, district or course (Ctrl K)"
             >
               <span className="inline-flex items-center gap-2 min-w-0">
                 <Search className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span className="hidden sm:inline">Search skills, districts, courses</span>
-                <span className="sm:hidden">Search...</span>
+                <span className="hidden sm:inline">Jump to a page, skill, district or course</span>
+                <span className="sm:hidden">Jump to...</span>
               </span>
               <kbd className="hidden sm:inline-flex items-center gap-0.5 rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground shrink-0">
                 Ctrl K

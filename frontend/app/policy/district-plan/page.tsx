@@ -1,7 +1,9 @@
 "use client"
 
-import React, { useEffect, useState, useMemo, useCallback, useRef } from "react"
+import React, { Suspense, useEffect, useState, useMemo, useCallback, useRef } from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
+import { resolveDistrictQueryParam } from "@/lib/district-plan-params"
 import {
   Info,
   BookOpen,
@@ -143,7 +145,11 @@ function ActionBadge({
   }
 }
 
-export default function DistrictPlanPage() {
+function DistrictPlanContent() {
+  const searchParams = useSearchParams()
+  const districtParam = searchParams.get("district")
+  const appliedParamRef = useRef<string | null>(null)
+
   // Districts catalog state
   const [districts, setDistricts] = useState<DistrictDemandItem[]>([])
   const [districtsLoading, setDistrictsLoading] = useState(true)
@@ -215,6 +221,18 @@ export default function DistrictPlanPage() {
       clearRetryTimer()
     }
   }, [clearRetryTimer])
+
+  // Preselect validated ?district=<id> param once districts catalog loads (or changes via Command Palette)
+  useEffect(() => {
+    if (districts.length === 0) return
+    if (districtParam === appliedParamRef.current) return
+    appliedParamRef.current = districtParam
+    const validId = resolveDistrictQueryParam(districtParam, districts)
+    if (validId) {
+      clearRetryTimer()
+      setSelectedDistrictId(validId)
+    }
+  }, [districts, districtParam, clearRetryTimer])
 
   // Fetch plan function with 503 retry logic
   const loadPlan = useCallback(
@@ -851,5 +869,21 @@ export default function DistrictPlanPage() {
         )}
       </Drawer>
     </div>
+  )
+}
+
+export default function DistrictPlanPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-8 w-56" />
+          <Skeleton className="h-14 w-full" />
+          <Skeleton className="h-64 w-full" />
+        </div>
+      }
+    >
+      <DistrictPlanContent />
+    </Suspense>
   )
 }

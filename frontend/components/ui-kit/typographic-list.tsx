@@ -7,6 +7,7 @@ import { usePrefersReducedMotion } from "./motion-hooks"
 import { cn } from "@/lib/utils"
 
 export interface TypographicRowProps {
+  id?: string
   /** Primary title (semibold sans, wraps cleanly) */
   title: string
   /** Secondary muted label (category, state, sector, etc.) */
@@ -21,6 +22,11 @@ export interface TypographicRowProps {
   secondaryFigure?: React.ReactNode
   /** Click handler (opens drawer in 1 click) */
   onClick?: () => void
+  /** Optional hover/focus callbacks for linked map highlighting */
+  onMouseEnter?: () => void
+  onMouseLeave?: () => void
+  onFocus?: () => void
+  onBlur?: () => void
   /** Highlighted / active row */
   active?: boolean
   /** Optional stagger index */
@@ -32,6 +38,7 @@ export interface TypographicRowProps {
 }
 
 export function TypographicRow({
+  id,
   title,
   subtitle,
   rank,
@@ -39,6 +46,10 @@ export function TypographicRow({
   primaryFigure,
   secondaryFigure,
   onClick,
+  onMouseEnter,
+  onMouseLeave,
+  onFocus,
+  onBlur,
   active = false,
   staggerIndex = 0,
   visual,
@@ -113,6 +124,7 @@ export function TypographicRow({
   if (onClick) {
     return (
       <motion.button
+        id={id}
         type="button"
         layout={!reducedMotion}
         initial={reducedMotion ? false : { opacity: 0, y: 6 }}
@@ -122,6 +134,10 @@ export function TypographicRow({
           delay: staggerDelay,
         }}
         onClick={onClick}
+        onMouseEnter={onMouseEnter}
+        onMouseLeave={onMouseLeave}
+        onFocus={onFocus}
+        onBlur={onBlur}
         aria-label={ariaLabel}
         className={rowClass}
       >
@@ -132,6 +148,7 @@ export function TypographicRow({
 
   return (
     <motion.div
+      id={id}
       layout={!reducedMotion}
       initial={reducedMotion ? false : { opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
@@ -139,6 +156,8 @@ export function TypographicRow({
         duration: reducedMotion ? 0 : 0.2,
         delay: staggerDelay,
       }}
+      onMouseEnter={onMouseEnter}
+      onMouseLeave={onMouseLeave}
       aria-label={ariaLabel}
       className={rowClass}
     >

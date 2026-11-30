@@ -372,3 +372,47 @@ export function buildReadinessFinding(params: {
 }): string {
   return `${params.readinessScore}% readiness for ${params.roleName}, covering ${params.possessedCount} of ${params.targetCount} high-demand skills.`
 }
+
+/**
+ * Builds an accessible screen-reader summary paragraph for the India demand map.
+ */
+export function buildGeographicMapSummary(params: {
+  districtCount: number
+  stateCount: number
+  topDistrict?: { name: string; state: string; postings: number } | null
+  totalPostingsInScope: number
+  selectedState?: string | null
+  lowSampleCount?: number
+}): string {
+  if (params.districtCount <= 0) {
+    return "No monitored districts match the current filters. Adjust the state or date filters to inspect regional hiring demand."
+  }
+
+  const scopeLabel =
+    params.selectedState && params.selectedState !== "ALL"
+      ? `in ${params.selectedState}`
+      : `across ${pluralize(params.stateCount, "state")}`
+
+  const base = `Map of synthetic hiring demand showing ${pluralize(
+    params.districtCount,
+    "monitored district"
+  )} ${scopeLabel}, totalling ${pluralize(params.totalPostingsInScope, "posting")}.`
+
+  const topPart = params.topDistrict
+    ? ` Highest volume is ${params.topDistrict.name} (${params.topDistrict.state}) with ${pluralize(
+        params.topDistrict.postings,
+        "posting"
+      )}.`
+    : ""
+
+  const lowSamplePart =
+    params.lowSampleCount && params.lowSampleCount > 0
+      ? ` ${pluralize(
+          params.lowSampleCount,
+          "district has",
+          "districts have"
+        )} fewer than ${LOW_SAMPLE_THRESHOLD} postings (low sample).`
+      : ""
+
+  return `${base}${topPart}${lowSamplePart} The full ranked list of districts follows below.`
+}

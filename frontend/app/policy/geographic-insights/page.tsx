@@ -1,17 +1,11 @@
 "use client"
 
-import React, { useEffect, useState, useMemo, useCallback } from "react"
+import React, { useEffect, useState, useMemo, useCallback, useRef } from "react"
 import Link from "next/link"
 import {
-  Search,
   TrendingUp,
   TrendingDown,
-  Info,
-  MapPin,
-  Map,
-  ChevronRight,
   ArrowRight,
-  Building2,
 } from "lucide-react"
 import {
   fetchDistricts,
@@ -29,8 +23,6 @@ import {
   FigureRow,
   SectionHeader,
   SourceCaption,
-  FilterBar,
-  SelectField,
   TypographicRow,
   TypographicList,
   DeltaBadge,
@@ -38,15 +30,25 @@ import {
   Drawer,
   ErrorState,
   EmptyState,
-  ChartSkeleton,
   TableSkeleton,
   Skeleton,
+  GeographicMapFilterBar,
+  IndiaMap,
 } from "@/components/ui-kit"
 import {
   formatPercent,
   formatInteger,
-  pluralize,
 } from "@/lib/findings"
+import { filterDistrictsByQuery } from "@/lib/geo/india-map-logic"
+import {
+  applyDateRangeSelection,
+  applyFromMonthChange,
+  applyToMonthChange,
+  clearMapFilterState,
+  createDefaultMapFilterState,
+  enumerateMonthsBetween,
+  type MapFilterState,
+} from "@/lib/geo/map-search"
 
 interface ActiveDrawerDistrict {
   districtId: number
@@ -56,19 +58,25 @@ interface ActiveDrawerDistrict {
 }
 
 export default function GeographicInsightsPage() {
-  // Date window filters
-  const [fromDate, setFromDate] = useState<string>("")
-  const [toDate, setToDate] = useState<string>("")
+  // Single source of truth for filters (State, From, To, searchQuery)
+  const [filters, setFilters] = useState<MapFilterState>(() =>
+    createDefaultMapFilterState()
+  )
+  const [filterAnnouncement, setFilterAnnouncement] = useState<string>("")
+  const [defaultRange, setDefaultRange] = useState<{ from: string; to: string } | null>(null)
+
+  const { selectedState, fromDate, toDate, searchQuery } = filters
 
   // Districts data
   const [districts, setDistricts] = useState<DistrictDemandItem[]>([])
   const [districtsLoading, setDistrictsLoading] = useState(true)
+  const [hasLoadedOnce, setHasLoadedOnce] = useState(false)
   const [districtsError, setDistrictsError] = useState<string | null>(null)
 
-  // Interactive filters
-  const [selectedState, setSelectedState] = useState<string>("ALL")
-  const [searchQuery, setSearchQuery] = useState<string>("")
+  // List / highlight state
   const [showAll, setShowAll] = useState<boolean>(false)
+  const [activeDistrictId, setActiveDistrictId] = useState<number | null>(null)
+  const pendingScrollDistrictIdRef = useRef<number | null>(null)
 
   // Selected district drawer
   const [drawerDistrict, setDrawerDistrict] = useState<ActiveDrawerDistrict | null>(null)
@@ -77,7 +85,7 @@ export default function GeographicInsightsPage() {
   const [drawerLoading, setDrawerLoading] = useState(false)
   const [drawerError, setDrawerError] = useState<string | null>(null)
 
-  // 1. Fetch districts
+  // 1. Fetch districts for current From/To window
   const loadDistricts = useCallback(async () => {
     setDistrictsLoading(true)
     setDistrictsError(null)
@@ -87,12 +95,22 @@ export default function GeographicInsightsPage() {
         to: toDate || undefined,
       })
       setDistricts(data.districts)
+      setHasLoadedOnce(true)
+      if ((!fromDate && !toDate) || !defaultRange) {
+        if (data.from && data.to) {
+          setDefaultRange((prev) =>
+            prev && prev.from === data.from && prev.to === data.to
+              ? prev
+              : { from: data.from, to: data.to }
+          )
+        }
+      }
     } catch {
       setDistrictsError("Could not load geographic district data. Is the backend running?")
     } finally {
       setDistrictsLoading(false)
     }
-  }, [fromDate, toDate])
+  }, [fromDate, toDate, defaultRange])
 
   useEffect(() => {
     loadDistricts()
@@ -120,7 +138,7 @@ export default function GeographicInsightsPage() {
       try {
         const [skillsRes, trendsRes] = await Promise.all([
           fetchTopSkills({ districtId: numericId, limit: 10 }),
-          fetchDemandTrends({ districtId: numericId, limit: 5 }),
+          fetchDemandTrends({ districtId: numericId, limit: 5 }).catch(() => null),
         ])
         setDistrictSkills(skillsRes)
         setDistrictTrends(trendsRes)
@@ -133,32 +151,137 @@ export default function GeographicInsightsPage() {
     [districts]
   )
 
-  // Derived state list
+  // Derived state list & API-derived month catalog
   const stateList = useMemo(() => {
     const states = Array.from(new Set(districts.map((d) => d.state))).sort()
     return states
   }, [districts])
 
-  // Filtered and sorted districts
-  const filteredDistricts = useMemo(() => {
-    return districts
-      .filter((d) => {
-        const matchesState = selectedState === "ALL" || d.state === selectedState
-        const query = searchQuery.trim().toLowerCase()
-        const matchesQuery =
-          !query ||
-          d.name.toLowerCase().includes(query) ||
-          d.state.toLowerCase().includes(query)
-        return matchesState && matchesQuery
+  const availableMonths = useMemo(
+    () => enumerateMonthsBetween(defaultRange?.from, defaultRange?.to),
+    [defaultRange]
+  )
+
+  // Unified filter handlers (shared across combobox, selects, chips, state clicks, Clear filters)
+  const handleStateFilterChange = useCallback((nextState: string) => {
+    setFilters((prev) => ({ ...prev, selectedState: nextState }))
+  }, [])
+
+  const handleSearchQueryChange = useCallback((nextQuery: string) => {
+    setFilters((prev) => ({ ...prev, searchQuery: nextQuery }))
+  }, [])
+
+  const handleDateRangeChange = useCallback(
+    (nextFrom: string, nextTo: string) => {
+      setFilterAnnouncement("")
+      setFilters((prev) =>
+        applyDateRangeSelection(prev, nextFrom, nextTo, availableMonths)
+      )
+    },
+    [availableMonths]
+  )
+
+  const handleFromMonthChange = useCallback(
+    (nextFrom: string) => {
+      setFilters((prev) => {
+        const res = applyFromMonthChange(prev, nextFrom, availableMonths)
+        setFilterAnnouncement(res.announcement)
+        return res.nextState
       })
-      .sort((a, b) => b.postings - a.postings)
-  }, [districts, selectedState, searchQuery])
+    },
+    [availableMonths]
+  )
+
+  const handleToMonthChange = useCallback(
+    (nextTo: string) => {
+      setFilters((prev) => {
+        const res = applyToMonthChange(prev, nextTo, availableMonths)
+        setFilterAnnouncement(res.announcement)
+        return res.nextState
+      })
+    },
+    [availableMonths]
+  )
+
+  const handleClearAllFilters = useCallback(() => {
+    setFilterAnnouncement("")
+    setFilters(clearMapFilterState())
+  }, [])
+
+  // Filtered and sorted districts
+  const filteredDistricts = useMemo(
+    () => filterDistrictsByQuery(districts, selectedState, searchQuery),
+    [districts, selectedState, searchQuery]
+  )
 
   // Progressive disclosure: top 10 by default
   const visibleDistricts = useMemo(() => {
     if (showAll || filteredDistricts.length <= 10) return filteredDistricts
     return filteredDistricts.slice(0, 10)
   }, [filteredDistricts, showAll])
+
+  // Focus & scroll a ranked district row into view when selected from map combobox (no drawer)
+  const handleFocusDistrictFromSearch = useCallback(
+    (district: DistrictDemandItem) => {
+      setActiveDistrictId(district.districtId)
+      const idx = filteredDistricts.findIndex(
+        (d) => d.districtId === district.districtId
+      )
+      if (idx >= 10 && !showAll) {
+        pendingScrollDistrictIdRef.current = district.districtId
+        setShowAll(true)
+        return
+      }
+      pendingScrollDistrictIdRef.current = null
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`district-row-${district.districtId}`)
+        el?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+      })
+    },
+    [filteredDistricts, showAll]
+  )
+
+  const focusRequestSeqRef = useRef(0)
+  const [focusDistrictRequest, setFocusDistrictRequest] = useState<{
+    district: DistrictDemandItem
+    action: "frame" | "focus-dot"
+    seq: number
+  } | null>(null)
+
+  const handleSelectDistrictSuggestion = useCallback(
+    (district: DistrictDemandItem) => {
+      focusRequestSeqRef.current += 1
+      setFocusDistrictRequest({
+        district,
+        action: "frame",
+        seq: focusRequestSeqRef.current,
+      })
+      handleFocusDistrictFromSearch(district)
+    },
+    [handleFocusDistrictFromSearch]
+  )
+
+  const handleEnterFirstMatch = useCallback((district: DistrictDemandItem) => {
+    focusRequestSeqRef.current += 1
+    setFocusDistrictRequest({
+      district,
+      action: "focus-dot",
+      seq: focusRequestSeqRef.current,
+    })
+  }, [])
+
+  useEffect(() => {
+    const targetId = pendingScrollDistrictIdRef.current
+    if (!targetId) return
+    const isRendered = visibleDistricts.some((d) => d.districtId === targetId)
+    if (!isRendered) return
+    pendingScrollDistrictIdRef.current = null
+    const raf = requestAnimationFrame(() => {
+      const el = document.getElementById(`district-row-${targetId}`)
+      el?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [visibleDistricts])
 
   // Aggregate volume
   const totalPostingsInScope = useMemo(() => {
@@ -191,82 +314,18 @@ export default function GeographicInsightsPage() {
   }, [filteredDistricts, totalPostingsInScope, selectedState])
 
   return (
-    <div className="space-y-5 animate-page-enter">
+    <div className="space-y-1.5 -mt-2 sm:-mt-3 animate-page-enter">
       {/* 1. Page Header with standfirst */}
       <PageHeader
         title="Geographic Insights"
         standfirst="Spatial concentration of hiring demand across 40 monitored districts in 16 Indian states."
         showSyntheticBadge={false}
+        className="pb-1 space-y-0.5"
       />
 
-      {/* 2. Filter Bar: State, Search & Date Range */}
-      <FilterBar
-        isFiltered={Boolean(fromDate || toDate || selectedState !== "ALL" || searchQuery)}
-        onReset={() => {
-          setFromDate("")
-          setToDate("")
-          setSelectedState("ALL")
-          setSearchQuery("")
-        }}
-      >
-        <SelectField
-          id="state-filter"
-          label="State"
-          value={selectedState}
-          onChange={(val) => setSelectedState(val)}
-          options={[
-            { label: "All States (16 States)", value: "ALL" },
-            ...stateList.map((st) => ({ label: st, value: st })),
-          ]}
-          disabled={districtsLoading}
-          className="min-w-[200px]"
-        />
-
-        <div className="relative w-full sm:w-64">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
-          <input
-            id="geo-district-search"
-            name="districtSearch"
-            type="text"
-            aria-label="Search district or state"
-            placeholder="Search district or state..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-8 pr-3 py-1.5 rounded-md border border-border bg-background text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          />
-        </div>
-
-        <div className="hidden lg:flex items-center gap-2 text-xs">
-          <label htmlFor="from-month" className="text-muted-foreground font-medium shrink-0">
-            From:
-          </label>
-          <input
-            id="from-month"
-            name="fromMonth"
-            type="text"
-            placeholder="YYYY-MM"
-            value={fromDate}
-            onChange={(e) => setFromDate(e.target.value)}
-            className="w-24 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          />
-          <label htmlFor="to-month" className="text-muted-foreground font-medium shrink-0">
-            To:
-          </label>
-          <input
-            id="to-month"
-            name="toMonth"
-            type="text"
-            placeholder="YYYY-MM"
-            value={toDate}
-            onChange={(e) => setToDate(e.target.value)}
-            className="w-24 rounded-md border border-border bg-background px-2.5 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-          />
-        </div>
-      </FilterBar>
-
-      {/* 3. Finding Headline & Open FigureRow */}
-      <section className="space-y-6">
-        {districtsLoading ? (
+      {/* 2. Finding Headline & Open FigureRow */}
+      <section className="space-y-1">
+        {districtsLoading && !hasLoadedOnce ? (
           <div className="space-y-2">
             <Skeleton className="h-6 w-3/4" />
             <Skeleton className="h-4 w-1/3" />
@@ -278,13 +337,21 @@ export default function GeographicInsightsPage() {
           >
             <SourceCaption
               scope={selectedState === "ALL" ? "All 16 States (40 Districts)" : `State: ${selectedState}`}
-              window={fromDate && toDate ? `${fromDate} to ${toDate}` : "18-month observation horizon"}
+              window={
+                fromDate && toDate
+                  ? `${fromDate} to ${toDate}`
+                  : fromDate
+                  ? `From ${fromDate}`
+                  : toDate
+                  ? `Up to ${toDate}`
+                  : "18-month observation horizon"
+              }
               note="Aggregated from synthetic job postings across reporting districts"
             />
           </FindingHeadline>
         )}
 
-        <FigureRow columns={4}>
+        <FigureRow columns={4} className="py-0.5 gap-y-1.5">
           <BigNumber
             label="Total Postings in Scope"
             rawValue={totalPostingsInScope}
@@ -309,70 +376,174 @@ export default function GeographicInsightsPage() {
       </section>
 
       {/* ===================================================================== */}
-      {/* Map Placeholder (Visually Quiet, Clearly Marked - No map built here)  */}
+      {/* Full-width Filter Bar + Sticky Map (7/12) & Ranked List (5/12)       */}
       {/* ===================================================================== */}
-      <div className="border-y border-dashed border-border/80 py-4 text-xs text-muted-foreground flex items-center gap-3">
-        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
-          <Map className="h-4 w-4" aria-hidden="true" />
-        </div>
-        <p className="text-xs text-muted-foreground leading-relaxed">
-          <strong className="font-semibold text-foreground">Interactive India map: coming soon.</strong>{" "}
-          The ranked list below already compares all 40 districts.
-        </p>
-      </div>
-
-      {/* ===================================================================== */}
-      {/* Main District Comparison as a TypographicList (40 Districts)          */}
-      {/* ===================================================================== */}
-      <section className="space-y-4">
-        <SectionHeader
-          title={`Ranked Hiring Volume by District (${filteredDistricts.length} Districts)`}
-          subtitle="Ranked comparison of synthetic job openings. Click any row to inspect district skill demand in a drawer."
-        />
-
-        {districtsLoading ? (
-          <TableSkeleton rows={10} cols={4} />
+      <section className="space-y-2">
+        {districtsLoading && !hasLoadedOnce ? (
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start pt-1">
+            <div className="lg:col-span-7 space-y-3">
+              <Skeleton className="h-5 w-64" />
+              <Skeleton className="geo-map-panel-height w-full rounded-[12px]" />
+              <Skeleton className="h-4 w-full" />
+            </div>
+            <div className="lg:col-span-5 space-y-3">
+              <Skeleton className="h-6 w-56" />
+              <TableSkeleton rows={10} cols={4} />
+            </div>
+          </div>
         ) : districtsError ? (
-          <ErrorState message={districtsError} onRetry={loadDistricts} />
-        ) : filteredDistricts.length === 0 ? (
-          <EmptyState
-            title="No districts matched criteria"
-            description="Try adjusting your state filter or search keywords."
-          />
+          <div className="pt-4">
+            <ErrorState message={districtsError} onRetry={loadDistricts} />
+          </div>
+        ) : districts.length === 0 ? (
+          <div className="pt-4">
+            <EmptyState
+              title="No districts matched criteria"
+              description="No geographic demand records were returned for the selected date window."
+            />
+          </div>
         ) : (
-          <TypographicList
-            totalCount={filteredDistricts.length}
-            visibleCount={visibleDistricts.length}
-            showAll={showAll}
-            onToggleShowAll={() => setShowAll((prev) => !prev)}
-            itemLabel="monitored districts"
-          >
-            {visibleDistricts.map((d, index) => {
-              const barPct = Math.min(100, Math.max(4, Math.round((d.postings / maxDistrictPostings) * 100)))
-              const shareOfScope = totalPostingsInScope > 0 ? (d.postings / totalPostingsInScope) * 100 : 0
+          <>
+            <GeographicMapFilterBar
+              districts={districts}
+              filteredDistricts={filteredDistricts}
+              monitoredStates={stateList}
+              selectedState={selectedState}
+              onSelectState={handleStateFilterChange}
+              searchQuery={searchQuery}
+              onSearchChange={handleSearchQueryChange}
+              availableMonths={availableMonths}
+              monthsLoading={districtsLoading && availableMonths.length === 0}
+              fromDate={fromDate}
+              toDate={toDate}
+              defaultFromDate={defaultRange?.from ?? null}
+              defaultToDate={defaultRange?.to ?? null}
+              onChangeDateRange={handleDateRangeChange}
+              onFromMonthChange={handleFromMonthChange}
+              onToMonthChange={handleToMonthChange}
+              onClearFilters={handleClearAllFilters}
+              filterAnnouncement={filterAnnouncement}
+              onSelectDistrictSuggestion={handleSelectDistrictSuggestion}
+              onEnterFirstMatch={handleEnterFirstMatch}
+            />
 
-              return (
-                <TypographicRow
-                  key={d.districtId}
-                  rank={index + 1}
-                  title={d.name}
-                  subtitle={d.state}
-                  staggerIndex={index}
-                  primaryFigure={`${formatInteger(d.postings)} postings`}
-                  secondaryFigure={`${shareOfScope.toFixed(1)}%`}
-                  onClick={() => openDistrictDrawer(d.districtId, d.name)}
-                  visual={
-                    <div className="h-1 w-full rounded-full bg-muted/60 overflow-hidden" aria-hidden="true">
-                      <div
-                        className="h-full rounded-full bg-primary/80 transition-all duration-300"
-                        style={{ width: `${barPct}%` }}
-                      />
-                    </div>
-                  }
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              <div className="lg:col-span-7 min-w-0 w-full geo-map-sticky">
+                <IndiaMap
+                  showFilterBar={false}
+                  focusDistrictRequest={focusDistrictRequest}
+                  districts={filteredDistricts}
+                  allDistricts={districts}
+                  monitoredStates={stateList}
+                  maxPostings={maxDistrictPostings}
+                  selectedState={selectedState}
+                  onSelectState={handleStateFilterChange}
+                  searchQuery={searchQuery}
+                  onSearchChange={handleSearchQueryChange}
+                  availableMonths={availableMonths}
+                  monthsLoading={districtsLoading && availableMonths.length === 0}
+                  fromDate={fromDate}
+                  toDate={toDate}
+                  defaultFromDate={defaultRange?.from ?? null}
+                  defaultToDate={defaultRange?.to ?? null}
+                  onChangeDateRange={handleDateRangeChange}
+                  onFromMonthChange={handleFromMonthChange}
+                  onToMonthChange={handleToMonthChange}
+                  onClearFilters={handleClearAllFilters}
+                  filterAnnouncement={filterAnnouncement}
+                  onFocusDistrictFromSearch={handleFocusDistrictFromSearch}
+                  activeDistrictId={activeDistrictId}
+                  selectedDistrictId={drawerDistrict?.districtId ?? null}
+                  onHoverDistrict={setActiveDistrictId}
+                  onSelectDistrict={(d) => openDistrictDrawer(d.districtId, d.name)}
+                  totalPostingsInScope={totalPostingsInScope}
+                  rankedListId="ranked-district-list"
+                  className="flex flex-col flex-1 min-h-0"
                 />
-              )
-            })}
-          </TypographicList>
+              </div>
+
+            <div id="ranked-district-list" className="lg:col-span-5 min-w-0 space-y-1.5">
+              <SectionHeader
+                title={`Ranked Hiring Volume by District (${filteredDistricts.length} Districts)`}
+                subtitle="Ranked comparison of synthetic job openings. Click any dot or row to inspect district skill demand."
+                className="border-t-0 pt-0 pb-0.5"
+              />
+
+              {filteredDistricts.length === 0 ? (
+                <EmptyState
+                  title={
+                    searchQuery.trim()
+                      ? `No district matches "${searchQuery.trim()}"`
+                      : "No districts matched criteria"
+                  }
+                  description="Try adjusting your search keywords or clearing the state filter."
+                />
+              ) : (
+                <TypographicList
+                  totalCount={filteredDistricts.length}
+                  visibleCount={visibleDistricts.length}
+                  showAll={showAll}
+                  onToggleShowAll={() => setShowAll((prev) => !prev)}
+                  itemLabel="monitored districts"
+                >
+                  {visibleDistricts.map((d, index) => {
+                    const barPct = Math.min(
+                      100,
+                      Math.max(4, Math.round((d.postings / maxDistrictPostings) * 100))
+                    )
+                    const shareOfScope =
+                      totalPostingsInScope > 0
+                        ? (d.postings / totalPostingsInScope) * 100
+                        : 0
+                    const isHighlighted =
+                      activeDistrictId === d.districtId ||
+                      drawerDistrict?.districtId === d.districtId
+
+                    return (
+                      <TypographicRow
+                        key={d.districtId}
+                        id={`district-row-${d.districtId}`}
+                        rank={index + 1}
+                        title={d.name}
+                        subtitle={d.state}
+                        staggerIndex={index}
+                        active={isHighlighted}
+                        badges={isLowSample(d.postings) ? <LowSampleBadge /> : undefined}
+                        primaryFigure={`${formatInteger(d.postings)} postings`}
+                        secondaryFigure={`${shareOfScope.toFixed(1)}%`}
+                        onClick={() => openDistrictDrawer(d.districtId, d.name)}
+                        onMouseEnter={() => setActiveDistrictId(d.districtId)}
+                        onMouseLeave={() =>
+                          setActiveDistrictId((prev) =>
+                            prev === d.districtId ? null : prev
+                          )
+                        }
+                        onFocus={() => setActiveDistrictId(d.districtId)}
+                        onBlur={() =>
+                          setActiveDistrictId((prev) =>
+                            prev === d.districtId ? null : prev
+                          )
+                        }
+                        className="min-h-[44px] py-1 [&>div]:space-y-1"
+                        visual={
+                          <div
+                            className="h-1 w-full rounded-full bg-muted/60 overflow-hidden"
+                            aria-hidden="true"
+                          >
+                            <div
+                              className="h-full rounded-full bg-primary/80 transition-all duration-300"
+                              style={{ width: `${barPct}%` }}
+                            />
+                          </div>
+                        }
+                      />
+                    )
+                  })}
+                </TypographicList>
+              )}
+            </div>
+          </div>
+          </>
         )}
       </section>
 

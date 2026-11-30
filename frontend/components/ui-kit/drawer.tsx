@@ -46,11 +46,15 @@ export function Drawer({
 
   const resolvedMood = mood ?? detectedMood
 
-  // Capture trigger focus & restore on close
+  // Capture trigger focus & restore on close (supports both HTML and SVG elements like map dots)
   useEffect(() => {
     if (isOpen) {
-      if (document.activeElement instanceof HTMLElement) {
-        triggerElementRef.current = document.activeElement
+      const activeEl = document.activeElement
+      if (
+        activeEl &&
+        typeof (activeEl as HTMLElement | SVGElement).focus === "function"
+      ) {
+        triggerElementRef.current = activeEl as HTMLElement
       }
       const focusTimer = setTimeout(() => {
         closeButtonRef.current?.focus()
@@ -62,7 +66,11 @@ export function Drawer({
     ) {
       const el = triggerElementRef.current
       triggerElementRef.current = null
-      el.focus()
+      try {
+        el.focus({ preventScroll: true })
+      } catch {
+        el.focus()
+      }
     }
   }, [isOpen])
 

@@ -83,6 +83,7 @@
 
 :root,
 [data-mood="neutral"] {
+  --masthead-h: 57px;
   color-scheme: light;
   --background: #f9fafb;
   --surface: #ffffff;
@@ -272,10 +273,10 @@
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
   }
-  button, [role="button"], a {
+  button, a, [role="button"]:not(svg *) {
     @apply transition-[color,background-color,border-color,transform] duration-100;
   }
-  button:active:not(:disabled), [role="button"]:active:not([aria-disabled="true"]) {
+  button:active:not(:disabled), [role="button"]:not(svg *):active:not([aria-disabled="true"]) {
     transform: scale(0.98);
   }
   :focus-visible {
@@ -423,6 +424,20 @@
   animation: backdropFadeOut 160ms ease-in forwards;
 }
 
+@keyframes dotFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.dot-entry-fade {
+  animation-name: dotFadeIn;
+  animation-timing-function: ease-out;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after {
     animation-duration: 0.001ms !important;
@@ -440,5 +455,38 @@
     animation: none !important;
     transform: none !important;
     opacity: 1 !important;
+  }
+}
+
+@media (min-width: 768px) {
+  :root,
+  [data-mood="policy"] {
+    --masthead-h: 94px;
+  }
+}
+
+.geo-map-panel-height {
+  height: clamp(300px, 55vh, 420px);
+}
+
+@media (min-width: 1024px) {
+  .geo-map-panel-height {
+    height: clamp(360px, calc(100vh - var(--masthead-h, 94px) - 168px), 640px);
+  }
+}
+
+@media (min-width: 1024px) and (min-height: 700px) {
+  .geo-map-sticky {
+    position: sticky;
+    top: calc(var(--masthead-h, 94px) + 12px);
+    max-height: calc(100vh - var(--masthead-h, 94px) - 24px);
+    display: flex;
+    flex-direction: column;
+  }
+  .geo-map-sticky .geo-map-panel-height {
+    height: auto;
+    flex: 1 1 0%;
+    min-height: 360px;
+    max-height: 640px;
   }
 }

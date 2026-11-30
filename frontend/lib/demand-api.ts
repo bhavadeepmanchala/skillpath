@@ -194,6 +194,62 @@ export async function fetchDistricts(params?: {
   return res.json()
 }
 
+const trendsResponseCache = new Map<string, DemandTrendsResponse>()
+const trendsInFlight = new Map<string, Promise<DemandTrendsResponse>>()
+let backendReadyConfirmed = false
+let readinessProbeInFlight: Promise<boolean> | null = null
+
+async function isBackendReadyForTrends(): Promise<boolean> {
+  if (backendReadyConfirmed) return true
+  if (readinessProbeInFlight) return readinessProbeInFlight
+
+  readinessProbeInFlight = (async () => {
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/ready`, {
+        headers: { Accept: "application/json" },
+        cache: "no-store",
+      })
+      if (res.status === 404) {
+        backendReadyConfirmed = true
+        return true
+      }
+      if (!res.ok) {
+        return false
+      }
+      const data = (await res.json()) as { ready?: boolean }
+      if (data && data.ready === true) {
+        backendReadyConfirmed = true
+        return true
+      }
+      return false
+    } catch {
+      // Network offline: fall through so caller surfaces normal ErrorState
+      return true
+    } finally {
+      readinessProbeInFlight = null
+    }
+  })()
+
+  return readinessProbeInFlight
+}
+
+function createEmptyTrendsResponse(
+  roleId: number | null | undefined,
+  districtId: number | null | undefined,
+  window: number
+): DemandTrendsResponse {
+  return {
+    window,
+    minPostings: LOW_SAMPLE_THRESHOLD,
+    roleId: roleId ?? null,
+    districtId: districtId ?? null,
+    latestWindow: { from: "", to: "" },
+    previousWindow: { from: "", to: "" },
+    rising: [],
+    declining: [],
+  }
+}
+
 export async function fetchDemandTrends(params?: {
   districtId?: number | null
   roleId?: number | null
@@ -201,26 +257,54 @@ export async function fetchDemandTrends(params?: {
   limit?: number
 }): Promise<DemandTrendsResponse> {
   const searchParams = new URLSearchParams()
-  if (params?.districtId != null) {
+  if (params?.districtId != null && Number.isFinite(params.districtId) && params.districtId > 0) {
     searchParams.set("district", String(params.districtId))
   }
-  if (params?.roleId != null) {
+  if (params?.roleId != null && Number.isFinite(params.roleId) && params.roleId > 0) {
     searchParams.set("role", String(params.roleId))
   }
-  if (params?.window != null) {
-    searchParams.set("window", String(params.window))
+  const safeWindow =
+    params?.window != null && Number.isFinite(params.window)
+      ? Math.max(1, Math.min(9, Math.round(params.window)))
+      : undefined
+  if (safeWindow != null) {
+    searchParams.set("window", String(safeWindow))
   }
-  if (params?.limit != null) {
-    searchParams.set("limit", String(params.limit))
+  const safeLimit =
+    params?.limit != null && Number.isFinite(params.limit)
+      ? Math.max(1, Math.round(params.limit))
+      : undefined
+  if (safeLimit != null) {
+    searchParams.set("limit", String(safeLimit))
   }
 
   const query = searchParams.toString()
-  const url = `${BACKEND_URL}/api/demand/trends${query ? `?${query}` : ""}`
-  const res = await fetch(url, { cache: "no-store" })
-  if (!res.ok) {
-    throw new Error(`Demand trends failed with status ${res.status}`)
-  }
-  return res.json()
+  const cached = trendsResponseCache.get(query)
+  if (cached) return cached
+
+  const existing = trendsInFlight.get(query)
+  if (existing) return existing
+
+  const promise = (async (): Promise<DemandTrendsResponse> => {
+    const ready = await isBackendReadyForTrends()
+    if (!ready) {
+      return createEmptyTrendsResponse(params?.roleId, params?.districtId, safeWindow ?? 3)
+    }
+
+    const url = `${BACKEND_URL}/api/demand/trends${query ? `?${query}` : ""}`
+    const res = await fetch(url, { cache: "no-store" })
+    if (!res.ok) {
+      throw new Error(`Demand trends failed with status ${res.status}`)
+    }
+    const payload = (await res.json()) as DemandTrendsResponse
+    trendsResponseCache.set(query, payload)
+    return payload
+  })().finally(() => {
+    trendsInFlight.delete(query)
+  })
+
+  trendsInFlight.set(query, promise)
+  return promise
 }
 
 export interface RoleItem {
