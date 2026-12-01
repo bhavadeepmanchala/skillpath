@@ -31,11 +31,12 @@ Vocational training programs frequently diverge from the skills sought by local 
 
 | View | Description | Screenshot |
 |---|---|---|
-| Landing Page | National demand figures, rising skills strip, and scoring transparency breakdown | ![Landing Page](assets/screenshots/landing.png) |
-| Login Interface | Demo role switcher for policymaker and student workflows | ![Login Interface](assets/screenshots/login.png) |
-| Policymaker Overview | National KPI summary, latest posting volume, and momentum indicators | ![Policymaker Overview](assets/screenshots/policymaker-overview.png) |
-| Skill Gap Explorer | Course coverage rankings, oversupply ratio flags, and national skill shortages | ![Skill Gap Explorer](assets/screenshots/skill-gaps.png) |
-| Student Skill Analysis | Target role readiness %, missing skill priorities, and course recommendations | ![Student Skill Analysis](assets/screenshots/student-analysis.png) |
+| Landing page | National figures, rising skills and how the scores work | ![Landing page](assets/screenshots/01-landing.png) |
+| Policymaker overview | National summary, items needing attention, rising and contracting skills | ![Policymaker overview](assets/screenshots/02-policy-overview.png) |
+| Geographic insights | India map with 40 district dots, filters and the ranked district list | ![Geographic insights map](assets/screenshots/03-geographic-map.png) |
+| Course recommendations | Skills the market asks for that a course does not teach, and taught skills to retire | ![Course recommendations](assets/screenshots/04-course-recommendations.png) |
+| District plan | Seats and trainers per course, with the action for each | ![District plan](assets/screenshots/05-district-plan.png) |
+| Student career navigator | Readiness ring, skill chips and learning path | ![Student career navigator](assets/screenshots/06-student-navigator.png) |
 
 ---
 
