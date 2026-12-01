@@ -31,12 +31,12 @@ Vocational training programs frequently diverge from the skills sought by local 
 
 | View | Description | Screenshot |
 |---|---|---|
-| Landing page | National figures, rising skills and how the scores work | ![Landing page](assets/screenshots/01-landing.png) |
-| Policymaker overview | National summary, items needing attention, rising and contracting skills | ![Policymaker overview](assets/screenshots/02-policy-overview.png) |
-| Geographic insights | India map with 40 district dots, filters and the ranked district list | ![Geographic insights map](assets/screenshots/03-geographic-map.png) |
-| Course recommendations | Skills the market asks for that a course does not teach, and taught skills to retire | ![Course recommendations](assets/screenshots/04-course-recommendations.png) |
-| District plan | Seats and trainers per course, with the action for each | ![District plan](assets/screenshots/05-district-plan.png) |
-| Student career navigator | Readiness ring, skill chips and learning path | ![Student career navigator](assets/screenshots/06-student-navigator.png) |
+| Landing page | National figures, rising skills and how the scores work | ![Landing page](assets/screenshots/landing.png) |
+| Policymaker overview | National summary, items needing attention, rising and contracting skills | ![Policymaker overview](assets/screenshots/policy-overview.png) |
+| Geographic insights | India map with 40 district dots, filters and the ranked district list | ![Geographic insights map](assets/screenshots/geographic-map.png) |
+| Course recommendations | Skills the market asks for that a course does not teach, and taught skills to retire | ![Course recommendations](assets/screenshots/course-recommendations.png) |
+| District plan | Seats and trainers per course, with the action for each | ![District plan](assets/screenshots/district-plan.png) |
+| Student career navigator | Readiness ring, skill chips and learning path | ![Student career navigator](assets/screenshots/student-navigator.png) |
 
 ---
 
