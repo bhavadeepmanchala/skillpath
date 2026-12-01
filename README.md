@@ -7,7 +7,7 @@
 [![CI](https://github.com/bhavadeepmanchala/skillpath/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/bhavadeepmanchala/skillpath/actions/workflows/ci.yml)
 [![Java 21](https://img.shields.io/badge/Java-21-007396?logo=openjdk&logoColor=white)](https://openjdk.org/)
 [![Spring Boot 4.1.1](https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
-[![Next.js 16.3.3](https://img.shields.io/badge/Next.js-16.3.3-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![Next.js 16.4.5](https://img.shields.io/badge/Next.js-16.4.5-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![Flyway](https://img.shields.io/badge/Flyway-Schema_Migrations-CC0200?logo=flyway&logoColor=white)](https://flywaydb.org/)
 
 [What it is](#what-it-is) • [Screenshots](#screenshots) • [Architecture](#system-architecture) • [Core Capabilities](#core-capabilities) • [Scoring](#how-the-scoring-works) • [API Reference](#api-reference) • [Project Organization](#project-organization) • [Quick Start](#quick-start) • [Testing](#testing) • [Deployment](#deployment) • [Limitations](#limitations) • [Roadmap](#roadmap)
@@ -22,7 +22,7 @@
 
 ## What it is
 
-Vocational training programs frequently diverge from the skills sought by local employers, producing graduates for saturated roles while emerging technical demands remain unaddressed. SkillPath addresses this mismatch by quantifying employer skill demand across 18 roles and 40 districts, comparing hiring requirements against the curricula of 24 vocational courses. The platform provides two dedicated operational views: a policymaker dashboard for regional workforce intelligence and oversupply monitoring, and a student interface for career navigation and gap identification. All demand metrics, coverage indicators, and oversupply ratios are calculated deterministically by Java backend services, with the single exception of student readiness percentages which are evaluated in the frontend by weighting possessed skills against backend demand shares.
+Vocational training programs frequently diverge from the skills sought by local employers, producing graduates for saturated roles while emerging technical demands remain unaddressed. SkillPath addresses this mismatch by quantifying employer skill demand across 18 roles and 40 districts, comparing hiring requirements against the curricula of 24 vocational courses. The platform provides two editorial interfaces: a policymaker interface for regional workforce intelligence, curriculum recommendations, district training plans, and oversupply monitoring, and a student interface for career navigation, skill profiling, and gap identification. All demand metrics, coverage indicators, and oversupply ratios are calculated deterministically by Java backend services, with the single exception of student readiness percentages which are evaluated in the frontend by weighting possessed skills against backend demand shares.
 
 ---
 
@@ -78,12 +78,15 @@ The Next.js client renders policymaker and student interfaces, communicating via
 2. **Skill Demand (`/policy/skill-demand`):** Ranked in-demand skills by posting count and demand share from `/api/demand/skills` with role, district, and date filters.
 3. **Skill Gap Explorer (`/policy/workforce-skill-gaps`):** Course coverage rankings from `/api/courses/{id}/alignment`, oversupply flags from `/api/flags`, and national skill shortages from `/api/alignment/gaps`.
 4. **Job Market Trends (`/policy/job-market-trends`):** Emerging and declining skills by momentum delta from `/api/demand/trends` with drill-down monthly trend drawers from `/api/demand/skills/{id}/trend`.
-5. **Geographic Insights (`/policy/geographic-insights`):** Posting volume distribution across 40 districts from `/api/demand/districts` with district-level share breakdowns.
+5. **Geographic Insights (`/policy/geographic-insights`):** Interactive India map (state outlines plus 40 district dots, zoom, pan, and date/state/search filters) paired with posting volume distribution and district-level share breakdowns from `/api/demand/districts`.
+6. **Course Recommendations (`/policy/course-recommendations`):** For a chosen course and optional district, ranked skills to add and to retire, each with the demand numbers behind it, from `/api/courses/{id}/recommendations`.
+7. **District Plan (`/policy/district-plan`):** A per-district plan listing courses to reduce, revise, expand or keep, with seat and trainer changes traceable to the oversupply and coverage numbers, from `/api/districts/{id}/plan`.
+8. **Employer Validation (`/policy/employer-validation`):** Employers confirm or dispute that a skill is needed for a role; confidence changes, demand counts do not, via `/api/validations`.
 
 ### Student
-6. **Career Navigator (`/student`):** Target role selection, top-15 employer skills checklist, client-computed readiness %, prioritized learning roadmap, and covering courses.
-7. **Skill Profile (`/student/describe-myself`):** Target role selector and searchable multi-select catalog across 81 skills and 22 aliases, passing selections via URL parameters.
-8. **Skill Analysis (`/student/skill-analysis`):** Client-computed readiness %, possessed versus missing skill breakdowns with trend badges, learning priorities, covering courses, and cross-role fit comparisons.
+9. **Career Navigator (`/student`):** Target role selection, top-15 employer skills checklist, client-computed readiness %, prioritized learning roadmap, and covering courses.
+10. **Skill Profile (`/student/describe-myself`):** Target role selector and searchable multi-select catalog across 81 skills and 22 aliases, passing selections via URL parameters.
+11. **Skill Analysis (`/student/skill-analysis`):** Client-computed readiness %, possessed versus missing skill breakdowns with trend badges, learning priorities, covering courses, and cross-role fit comparisons.
 
 ---
 
@@ -234,13 +237,19 @@ Expected output:
 
 ## Testing
 
-Run unit and integration test suites using the Maven wrapper:
+**Backend:** Run unit and integration test suites using the Maven wrapper:
 ```powershell
 cd backend
 .\mvnw.cmd test
 ```
+- **Results:** 152 tests passing, 0 failures, 0 errors.
 
-**Results:** 152 tests passing, 0 failures, 0 errors.
+**Frontend (using `npm`):** Run the Vitest suite from `frontend/`:
+```powershell
+cd frontend
+npm test
+```
+- **Results:** 66 Vitest tests passing across 8 test files.
 
 **Test Coverage:**
 - REST controllers: parameter parsing, validation exceptions, 400/404 handling.
@@ -294,15 +303,19 @@ The backend runs on a free Render instance that sleeps when idle, so the first v
 - **Validations Retention:** Validations submitted via `/api/validations` are stored in in-memory H2 locally (resetting on restart) and persist across restarts on the live deployment running on Neon PostgreSQL.
 - **Validation Abuse Protection and Public Demo Authentication:** As a public demonstration, the validation write endpoint has no user authentication. Abuse protection is provided via a hard cap on total stored validations (`skillpath.validations.max-total=2000`, returning HTTP 429 when reached), strict enum validation for status (`CONFIRMED` or `DISPUTED`), and length checks on optional notes (max 500 characters, stored and displayed strictly as plain text).
 - **Legacy v1 Backend Code:** `AnalyzeController` (`/api/analyze`), `SkillMatchService`, `GeminiService`, and `data.json` remain in the backend solely to keep the legacy v1 deployment functional; no v2 frontend pages call them.
+- **Map:** State outlines are simplified for display and there are no district boundary polygons (no clean, current open source covers all post-2014 districts). Dots mark approximate district centres, not city centres. The map is for illustration only.
+
+---
+
+## Data and map attribution
+
+State boundaries: Data{Meet} Community Maps (https://github.com/datameet/maps), CC BY 4.0 / CC BY 2.5 India (https://creativecommons.org/licenses/by/4.0/, https://creativecommons.org/licenses/by/2.5/in/), simplified for display. District dots are approximate district centres derived from geoBoundaries / Pathways Data Pvt. Ltd. (lgdirectory.gov.in), made available under the Open Database License (https://opendatacommons.org/licenses/odbl/1-0/). Map for illustration only. All job postings, courses and outcomes are synthetic.
 
 ---
 
 ## Roadmap
 
-- Employer validation workflow to confirm or dispute detected skill demand.
+- Suggest new courses for a district (the second half of the district plan; today it only covers courses already offered).
+- A bulk alignment endpoint to replace the 18 to 24 parallel course calls on the student pages and the Skill Gap Explorer.
+- A non-blocking flags warm-up to shorten the cold-start wake time of the free backend.
 - Gemini-powered plain-text explanations for v2 scores and reports.
-- Obsolete-course detection flags combining low alignment coverage with negative skill trends.
-- Curriculum update recommendations identifying skills to add or retire per course offering.
-- District training plans for seat capacity and trainer resource allocation.
-- Automated CI pipeline for pull request verification.
-- Bulk course alignment endpoint to consolidate parallel client requests into a single query.
