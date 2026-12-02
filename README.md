@@ -10,7 +10,7 @@
 [![Next.js 16.4.5](https://img.shields.io/badge/Next.js-16.4.5-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![Flyway](https://img.shields.io/badge/Flyway-Schema_Migrations-CC0200?logo=flyway&logoColor=white)](https://flywaydb.org/)
 
-[What it is](#what-it-is) • [Screenshots](#screenshots) • [Architecture](#system-architecture) • [Core Capabilities](#core-capabilities) • [Scoring](#how-the-scoring-works) • [API Reference](#api-reference) • [Project Organization](#project-organization) • [Quick Start](#quick-start) • [Testing](#testing) • [Deployment](#deployment) • [Limitations](#limitations) • [Roadmap](#roadmap)
+[What it is](#what-it-is) • [Live demo](#live-demo) • [Highlights](#highlights) • [Screenshots](#screenshots) • [Architecture](#system-architecture) • [Core Capabilities](#core-capabilities) • [Scoring](#how-the-scoring-works) • [API Reference](#api-reference) • [Project Organization](#project-organization) • [Quick Start](#quick-start) • [Testing](#testing) • [Deployment](#deployment) • [Limitations](#limitations) • [Data & Attribution](#data-and-map-attribution) • [Roadmap](#roadmap)
 
 </div>
 
@@ -22,21 +22,62 @@
 
 ## What it is
 
-Vocational training programs frequently diverge from the skills sought by local employers, producing graduates for saturated roles while emerging technical demands remain unaddressed. SkillPath addresses this mismatch by quantifying employer skill demand across 18 roles and 40 districts, comparing hiring requirements against the curricula of 24 vocational courses. The platform provides two editorial interfaces: a policymaker interface for regional workforce intelligence, curriculum recommendations, district training plans, and oversupply monitoring, and a student interface for career navigation, skill profiling, and gap identification. All demand metrics, coverage indicators, and oversupply ratios are calculated deterministically by Java backend services, with the single exception of student readiness percentages which are evaluated in the frontend by weighting possessed skills against backend demand shares.
+SkillPath quantifies employer skill demand across 18 roles and 40 districts and compares hiring requirements against the curricula of 24 vocational courses. It provides two editorial interfaces: a policymaker interface for regional workforce intelligence, curriculum recommendations, district training plans, and oversupply monitoring, and a student interface for career navigation, skill profiling, and gap identification. All demand metrics, coverage indicators, and oversupply ratios are calculated deterministically by Java backend services. The single exception is student readiness percentages, which are computed in the frontend by weighting possessed skills against backend demand shares; all data is synthetic.
+
+---
+
+## Live demo
+
+https://skillpath-v.vercel.app
+
+The backend runs on a free tier and sleeps when idle, so the first visit shows a 'waking up' banner for about 80 to 100 seconds and then loads by itself.
+
+---
+
+## Highlights
+
+- **Deterministic scoring:** All numbers come from deterministic backend code (no AI-generated numbers; student readiness is computed in the frontend from backend demand shares).
+- **Reproducible synthetic data:** Seeded generator (seed 42) produces identical table counts (40,000 postings, 81 skills, 18 roles, 40 districts, 24 courses) and an identical `demand_monthly` hash across runs.
+- **Spring Boot 4 + Flyway + JPA:** Uses PostgreSQL on Neon in production and H2 in-memory for tests and local runs.
+- **Tested with CI:** 152 backend tests and 66 frontend tests run on GitHub Actions CI.
+- **Honest limitations:** Synthetic data, demo-only login, and tuned thresholds are documented in full.
+
+**Tech stack:** Java 21 · Spring Boot 4.1.1 · Flyway · PostgreSQL (Neon) / H2 · Next.js 16.4.5 · React 19
 
 ---
 
 ## Screenshots
 
+All screenshots show synthetic data. Click an image to open it full size.
 
-| View | Description | Screenshot |
-|---|---|---|
-| Landing page | National figures, rising skills and how the scores work | ![Landing page](assets/screenshots/landing.png) |
-| Policymaker overview | National summary, items needing attention, rising and contracting skills | ![Policymaker overview](assets/screenshots/policy-overview.png) |
-| Geographic insights | India map with 40 district dots, filters and the ranked district list | ![Geographic insights map](assets/screenshots/geographic-map.png) |
-| Course recommendations | Skills the market asks for that a course does not teach, and taught skills to retire | ![Course recommendations](assets/screenshots/course-recommendations.png) |
-| District plan | Seats and trainers per course, with the action for each | ![District plan](assets/screenshots/district-plan.png) |
-| Student career navigator | Readiness ring, skill chips and learning path | ![Student career navigator](assets/screenshots/student-navigator.png) |
+<p align="center">
+  <a href="assets/screenshots/geographic-map.png"><img src="assets/screenshots/geographic-map.png" alt="Geographic insights: India map with 40 district dots, filters and the ranked district list" width="100%"></a>
+  <br><sub><b>Geographic insights:</b> India map with 40 district dots, filters and the ranked district list</sub>
+</p>
+
+<p align="center">
+  <a href="assets/screenshots/course-recommendations.png"><img src="assets/screenshots/course-recommendations.png" alt="Course recommendations: skills to add and skills to retire" width="49%"></a>
+  <a href="assets/screenshots/student-navigator.png"><img src="assets/screenshots/student-navigator.png" alt="Student career navigator: readiness ring, skill chips and learning path" width="49%"></a>
+  <br><sub><b>Course recommendations</b> (left) and <b>student career navigator</b> (right)</sub>
+</p>
+
+<details>
+<summary>More screenshots</summary>
+
+<p align="center">
+  <a href="assets/screenshots/landing.png"><img src="assets/screenshots/landing.png" alt="Landing page: national figures, rising skills and how the scores work" width="100%"></a>
+  <br><sub><b>Landing page</b></sub>
+</p>
+<p align="center">
+  <a href="assets/screenshots/policy-overview.png"><img src="assets/screenshots/policy-overview.png" alt="Policymaker overview: national summary, items needing attention, rising and contracting skills" width="100%"></a>
+  <br><sub><b>Policymaker overview</b></sub>
+</p>
+<p align="center">
+  <a href="assets/screenshots/district-plan.png"><img src="assets/screenshots/district-plan.png" alt="District plan: seats and trainers per course with the recommended action" width="100%"></a>
+  <br><sub><b>District plan</b></sub>
+</p>
+
+</details>
 
 ---
 
@@ -74,239 +115,111 @@ The Next.js client renders policymaker and student interfaces, communicating via
 
 ## Core Capabilities
 
-### Policymaker
-1. **Overview (`/policy`):** High-level summary displaying national KPIs from `/api/demand/summary`, latest-month hiring volume, and top rising skills.
-2. **Skill Demand (`/policy/skill-demand`):** Ranked in-demand skills by posting count and demand share from `/api/demand/skills` with role, district, and date filters.
-3. **Skill Gap Explorer (`/policy/workforce-skill-gaps`):** Course coverage rankings from `/api/courses/{id}/alignment`, oversupply flags from `/api/flags`, and national skill shortages from `/api/alignment/gaps`.
-4. **Job Market Trends (`/policy/job-market-trends`):** Emerging and declining skills by momentum delta from `/api/demand/trends` with drill-down monthly trend drawers from `/api/demand/skills/{id}/trend`.
-5. **Geographic Insights (`/policy/geographic-insights`):** Interactive India map (state outlines plus 40 district dots, zoom, pan, and date/state/search filters) paired with posting volume distribution and district-level share breakdowns from `/api/demand/districts`.
-6. **Course Recommendations (`/policy/course-recommendations`):** For a chosen course and optional district, ranked skills to add and to retire, each with the demand numbers behind it, from `/api/courses/{id}/recommendations`.
-7. **District Plan (`/policy/district-plan`):** A per-district plan listing courses to reduce, revise, expand or keep, with seat and trainer changes traceable to the oversupply and coverage numbers, from `/api/districts/{id}/plan`.
-8. **Employer Validation (`/policy/employer-validation`):** Employers confirm or dispute that a skill is needed for a role; confidence changes, demand counts do not, via `/api/validations`.
+**Policymaker**
+1. **Overview (`/policy`):** National KPIs, latest-month hiring volume, and top rising/contracting skills.
+2. **Skill Demand (`/policy/skill-demand`):** Ranked in-demand skills with role, district, and date filters.
+3. **Skill Gap Explorer (`/policy/workforce-skill-gaps`):** Course coverage rankings, oversupply/obsolete flags, and national skill shortages.
+4. **Job Market Trends (`/policy/job-market-trends`):** Emerging and declining skills by momentum delta with monthly trend drawers.
+5. **Geographic Insights (`/policy/geographic-insights`):** Interactive India map (40 district dots, zoom/pan, date/state/search filters) and ranked district list.
+6. **Course Recommendations (`/policy/course-recommendations`):** Ranked skills to add and retire for a chosen course and optional district.
+7. **District Plan (`/policy/district-plan`):** Per-district course actions (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`) with seat and trainer allocations.
+8. **Employer Validation (`/policy/employer-validation`):** Employers confirm or dispute `(role, skill)` pairs; updates confidence without altering demand counts.
 
-### Student
-9. **Career Navigator (`/student`):** Target role selection, top-15 employer skills checklist, client-computed readiness %, prioritized learning roadmap, and covering courses.
-10. **Skill Profile (`/student/describe-myself`):** Target role selector and searchable multi-select catalog across 81 skills and 22 aliases, passing selections via URL parameters.
-11. **Skill Analysis (`/student/skill-analysis`):** Client-computed readiness %, possessed versus missing skill breakdowns with trend badges, learning priorities, covering courses, and cross-role fit comparisons.
-
----
+**Student**
+9. **Career Navigator (`/student`):** Target role top-15 checklist, client-computed readiness %, learning roadmap, and covering courses.
+10. **Skill Profile (`/student/describe-myself`):** Searchable multi-select catalog across 81 skills and 22 aliases passed via URL parameters.
+11. **Skill Analysis (`/student/skill-analysis`):** Client-computed readiness %, missing/possessed skill breakdowns, covering courses, and cross-role fit.
 
 ## How the Scoring Works
 
-All metrics are deterministic, transparent, and verified through unit tests:
+- **Demand Share:** `Demand Share = Postings With Skill / Total Postings in Scope`.
+- **Trend (Momentum):** `Momentum = Demand Share (latest) - Demand Share (previous)` across equal windows (default 3 months; guard `skillpath.trends.min-postings=20`).
+- **Course Coverage:** `Course Coverage = (sum of Demand Share for covered top-15 skills / sum of Demand Share for all top-15 skills) * 100` (3-month window; ignores `taught_level`).
+- **Oversupply Ratio:** `Oversupply Ratio = Course Seats / Estimated Openings` over trailing 12 months (`estimatedOpenings = postingsInWindow * scalingFactor`, default 1.0); flagged when `ratio > 1.5` and `lowSample == false` (`estimatedOpenings >= 20`).
+- **Obsolete Flag:** Flagged when `Coverage < skillpath.flags.obsolete-coverage-threshold` (40.0%) and `Key Skill Trend < 0`, where `Key Skill Trend = sum(trend_i * latestShare_i) / sum(latestShare_i)` over taught skills passing `min-postings=20` (0 / `false` if none).
+- **Gap Score:** `Gap Score = Demand Share (last 3m) * (1.0 - Course Coverage) * Growth Factor`.
+- **Recommendations (Add & Retire):** Over 3-month windows (`min-postings=20`): **ADD** untaught skills with `Demand Share (latest) >= min-share-for-add` (0.05), ranked by `Score = Demand Share (latest) * (1 + max(0, Relative Growth))` (avoids zeroing flat core skills); **RETIRE** taught skills with `Trend < 0`, `Relative Growth <= -retire-min-decline` (0.10), and `Demand Share (latest) <= retire-max-share` (0.40), ranked by relative growth asc, latest share asc, skill ID.
+- **District Training Plan (`GET /api/districts/{id}/plan`):** Ordered `REDUCE` > `REVISE` > `EXPAND` > `KEEP`, ratio desc, course ID asc. `INSUFFICIENT_DATA` (`estimatedOpenings < skillpath.flags.min-openings`, 20) -> `KEEP` unchanged. `REDUCE` (`oversupplied == true`, `OVERSUPPLIED`) or `EXPAND` (`ratio < skillpath.plan.expand-below-ratio`, 0.70, `UNDER_SUPPLIED`) -> `recommendedSeats = ceil(estimatedOpenings * targetRatio)`. `REVISE` (`obsolete == true` -> `OBSOLETE`, or `coverage < skillpath.plan.revise-coverage-threshold`, 40.0% -> `LOW_COVERAGE`) keeps seats and carries top `skillpath.plan.revise-max-skills` (3) ADD/RETIRE skills. `KEEP` -> `WITHIN_RANGE`, `trainerChange = 0`. For `REDUCE`, `trainersNeeded = ceil(recommendedSeats / seats-per-trainer)`; for `EXPAND`, `max(trainers, ceil(recommendedSeats / seats-per-trainer))`. Config: `skillpath.plan.target-ratio=1.0`, `expand-below-ratio=0.7`, `revise-coverage-threshold=40.0`, `revise-max-skills=3`, `seats-per-trainer=25`.
+- **Employer Validation Confidence:** `Confidence = (Confirmed + 1) / (Confirmed + Disputed + 2)` (0.5 at 0/0, 0.667 at 1/0 or 3/1, 0.333 at 0/1; strictly in (0, 1); demand counts unchanged).
+- **Worked Example (Oversupply):** 100 seats and 40 postings in 12 months (`scalingFactor = 1.0`, `estimatedOpenings = 40 >= 20`) gives `100 / 40 = 2.50 > 1.5` -> `lowSample = false`, `oversupplied = true`.
 
-- **Demand Share:** The proportion of postings requiring a skill within a specified role, district, and time window:
-  `Demand Share = Postings With Skill / Total Postings in Scope`
-- **Trend (Momentum):** Absolute change in demand share between the latest window and the preceding window of equal length (default 3 months). A minimum posting guard (`skillpath.trends.min-postings=20`) excludes low-volume skills:
-  `Momentum = Demand Share (latest) - Demand Share (previous)`
-- **Course Coverage:** The share-weighted coverage of a target role's top-15 skills taught by a course (default 3-month window). Known limitation: ignores `taught_level` and treats any taught skill as covered:
-  `Course Coverage = (sum of Demand Share for covered top-15 skills / sum of Demand Share for all top-15 skills) * 100`
-- **Oversupply Ratio:** Compares annual course seats against estimated job openings over trailing 12 months (`estimatedOpenings = postingsInWindow * scalingFactor`, default scaling factor 1.0). A low-sample guard (`estimatedOpenings < 20`) suppresses noise from small districts. Flagged oversupplied when `ratio > 1.5` and `lowSample == false`:
-  `Oversupply Ratio = Course Seats / Estimated Openings`
-- **Obsolete Flag:** Identifies course offerings where curriculum coverage is critically low and the course's taught key skills are experiencing negative market demand momentum. A course offering is flagged obsolete when:
-  `Coverage < skillpath.flags.obsolete-coverage-threshold` (default 40.0%) and `Key Skill Trend < 0`
-  where `Key Skill Trend = sum(trend_i * latestShare_i) / sum(latestShare_i)` is the demand-weighted average trend of taught skills passing the min-postings guard (`skillpath.trends.min-postings=20`). If a course has no key skills in scope, `keySkillTrend = 0` and `obsolete = false`.
-- **Gap Score:** Identifies national training shortfalls combining demand, absence in courses, and growth:
-  `Gap Score = Demand Share (last 3m) * (1.0 - Course Coverage) * Growth Factor`
-- **Recommendations (Add & Retire):** Recommends actionable curriculum updates for a course's linked roles across trailing windows (default 3 months) with minimum posting guard (`skillpath.trends.min-postings=20`):
-  - **Skills to ADD:** Untaught skills with `Demand Share (latest) >= min-share-for-add` (default 0.05). Ranked by:
-    `Score = Demand Share (latest) * (1 + max(0, Relative Growth))`
-    *(Note on formula choice: We use `latestShare * (1 + max(0, relativeGrowth))` rather than pure `share * trend` because a pure product would give a flat high-demand skill with `trend = 0` a score of zero, failing to recommend critical stable core skills.)*
-  - **Skills to RETIRE:** Taught skills meeting three concurrent criteria: negative momentum (`Trend < 0`), significant relative contraction (`Relative Growth <= -retire-min-decline`, default 0.10, i.e., at least 10% relative fall), and moderate market presence (`Demand Share (latest) <= retire-max-share`, default 0.40, preventing still-dominant core skills from retirement). Ranked by relative growth ascending (steepest fall first), then latest demand share ascending, then skill ID.
-- **District Training Plan:** Generates deterministic training and staffing recommendations for courses already offered in a district (`GET /api/districts/{id}/plan`):
-  - **INSUFFICIENT_DATA:** When `estimatedOpenings < skillpath.flags.min-openings` (default 20). No other action applies: `actions = ["KEEP"]`, `reasons = ["INSUFFICIENT_DATA"]`, `recommendedSeats = seats`, `trainersNeeded = trainers`.
-  - **REDUCE:** When `oversupplied == true` (using the existing flag). `recommendedSeats = ceil(estimatedOpenings * targetRatio)`, reason `OVERSUPPLIED`.
-  - **REVISE:** When `obsolete == true` (reason `OBSOLETE`) OR `coverage < skillpath.plan.revise-coverage-threshold` (reason `LOW_COVERAGE`, default 40.0%). Seats are not modified by REVISE alone. Carries top `skillpath.plan.revise-max-skills` (default 3) ADD skills and RETIRE skills from `RecommendationService`.
-  - **EXPAND:** When not oversupplied and `ratio < skillpath.plan.expand-below-ratio` (default 0.70). `recommendedSeats = ceil(estimatedOpenings * targetRatio)`, reason `UNDER_SUPPLIED`.
-  - **KEEP:** When none of the above rules trigger. `actions = ["KEEP"]`, `reasons = ["WITHIN_RANGE"]`.
-  - **Staffing & Capacity:** If `recommendedSeats` equals `seats` (no seat change), `trainersNeeded = trainers` and `trainerChange = 0`. If seats change (`REDUCE` or `EXPAND`), `trainersNeeded = ceil(recommendedSeats / seats-per-trainer)`, and for `EXPAND` it must never be lower than the current trainers (using `max(trainers, ceil(recommendedSeats / seats-per-trainer))`). For `REDUCE`, plain ceil is used. `seatChange = recommendedSeats - seats` and `trainerChange = trainersNeeded - trainers`.
-  - **Ordering:** Items are ordered by action priority (`REDUCE` > `REVISE` > `EXPAND` > `KEEP`), then oversupply ratio descending, then course ID ascending.
-  - **Configuration Keys:**
-    - `skillpath.plan.target-ratio=1.0`: Target seat-to-openings ratio for capacity adjustments.
-    - `skillpath.plan.expand-below-ratio=0.7`: Ratio threshold below which courses qualify for expansion.
-    - `skillpath.plan.revise-coverage-threshold=40.0`: Alignment coverage % threshold triggering curriculum revision.
-    - `skillpath.plan.revise-max-skills=3`: Maximum ADD and RETIRE skills returned per revised offering.
-    - `skillpath.plan.seats-per-trainer=25`: Benchmark student-to-trainer capacity ratio.
-- **Employer Validation Confidence:** Measures confidence for a specific `(role, skill)` pair based on employer feedback. Validation modifies reported confidence only; underlying demand counts and shares remain unchanged. Calculated deterministically as:
-  `Confidence = (Confirmed + 1) / (Confirmed + Disputed + 2)`
-  With no validations (0 confirmed, 0 disputed), confidence evaluates to 0.5. A single confirmation yields 2/3 ≈ 0.667; a single dispute yields 1/3 ≈ 0.333; 3 confirmations and 1 dispute yields 4/6 ≈ 0.667. The score is always strictly between 0 and 1.
-
-### Worked Example: Oversupply Flag
-A course in a district provides 100 seats. Job postings for linked roles in that district total 40 over trailing 12 months with a 1.0 scaling factor (`estimatedOpenings = 40 * 1.0 = 40`).
-`Oversupply Ratio = 100 / 40 = 2.50`
-Because estimated openings (40) satisfy the minimum threshold (>= 20), `lowSample` is false. With a ratio of 2.50 exceeding the 1.5 threshold, the offering is flagged as `oversupplied = true`.
-
-Formulas are verified in test suites including `CourseControllerTest`, `CourseRecommendationsControllerTest`, `CourseObsoleteFlagsTest`, `DemandControllerTest`, `DemandTrendsControllerTest`, `FlagControllerTest`, `AlignmentControllerTest`, `CoursePatternsIntegrationTest`, `ValidationControllerTest`, and `DistrictPlanControllerTest`.
-
----
+Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `CourseObsoleteFlagsTest`, `DemandControllerTest`, `DemandTrendsControllerTest`, `FlagControllerTest`, `AlignmentControllerTest`, `CoursePatternsIntegrationTest`, `ValidationControllerTest`, and `DistrictPlanControllerTest`.
 
 ## API Reference
 
-| Method | Path | Parameters | What it returns |
+| Method | Path | Parameters | Returns |
 |---|---|---|---|
-| `GET` | `/api/roles` | None | List of roles (`id`, `name`, `sector`) sorted by name |
-| `GET` | `/api/skills` | None | List of skills (`id`, `name`, `category`, `aliases`) sorted by name |
-| `GET` | `/api/courses` | None | List of courses (`id`, `name`, `sector`, `durationWeeks`, `skillCount`, `linkedRoleCount`) |
-| `GET` | `/api/courses/{id}/alignment` | `role` (required), `district`, `topN`, `windowMonths` | Course coverage score (0–100), postings in scope, covered skills, and missing skills |
-| `GET` | `/api/courses/{id}/recommendations` | `district` | Ranked lists of skills to add and retire for linked roles with shares, trends, relative growth, and add scores |
-| `GET` | `/api/flags` | `district`, `minOpenings` | Course-district oversupply ratios, obsolete flags, course coverage, keySkillTrend, keySkillCount, and fallingSkillCount |
-| `GET` | `/api/alignment/gaps` | None | Top 10 national skill gaps with demand share, course coverage, and growth factors |
-| `GET` | `/api/demand/summary` | None | System KPIs: total postings, skills, roles, districts, courses, and latest month postings |
-| `GET` | `/api/demand/skills` | `role`, `district`, `from`, `to`, `limit` | Ranked in-demand skills with posting counts, demand shares, and employer validation counts (`confirmedCount`, `disputedCount`, `confidence`) |
-| `GET` | `/api/demand/skills/{id}/trend` | `role`, `district`, `from`, `to` | Monthly historical posting count and share trend points for a specific skill |
-| `GET` | `/api/demand/trends` | `role`, `district`, `window`, `limit` | Top rising and declining skills by momentum change with window date ranges |
-| `GET` | `/api/demand/districts` | `from`, `to` | Postings by district and percentage share of total volume |
-| `POST` | `/api/validations` | None (JSON body: `roleId`, `skillId`, `status`, `note`) | Creates an employer validation (`CONFIRMED`/`DISPUTED`), returns 201 with record and updated confidence for the pair |
-| `GET` | `/api/validations` | `role`, `skill` | Summary rows per `(roleId, skillId)` with `confirmedCount`, `disputedCount`, and `confidence` (capped at 100 rows, ordered by total validations descending) |
-| `GET` | `/api/districts/{id}/plan` | `targetRatio`, `expandBelowRatio`, `reviseCoverageThreshold`, `reviseMaxSkills`, `seatsPerTrainer`, `minOpenings` | Deterministic district training plan for offered courses with capacity, trainer needs, action recommendations (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`), add/retire skills, action counts, totals, and configuration values |
+| `GET` | `/api/roles` | None | Roles (`id`, `name`, `sector`) sorted by name |
+| `GET` | `/api/skills` | None | Skills (`id`, `name`, `category`, `aliases`) sorted by name |
+| `GET` | `/api/courses` | None | Courses (`id`, `name`, `sector`, `durationWeeks`, `skillCount`, `linkedRoleCount`) |
+| `GET` | `/api/courses/{id}/alignment` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score (0–100), postings in scope, covered/missing skills |
+| `GET` | `/api/courses/{id}/recommendations` | `district` | Ranked add/retire skills with shares, trends, relative growth, add scores |
+| `GET` | `/api/flags` | `district`, `minOpenings` | Oversupply ratios, obsolete flags, coverage, keySkillTrend/Count, fallingSkillCount |
+| `GET` | `/api/alignment/gaps` | None | Top 10 national skill gaps with share, coverage, growth factors |
+| `GET` | `/api/demand/summary` | None | National KPIs: postings, skills, roles, districts, courses, latest month |
+| `GET` | `/api/demand/skills` | `role`, `district`, `from`, `to`, `limit` | Ranked skills with counts, shares, and validation counts/confidence |
+| `GET` | `/api/demand/skills/{id}/trend` | `role`, `district`, `from`, `to` | Monthly posting count and share trend points |
+| `GET` | `/api/demand/trends` | `role`, `district`, `window`, `limit` | Top rising and declining skills with window date ranges |
+| `GET` | `/api/demand/districts` | `from`, `to` | Postings by district and percentage share |
+| `POST` | `/api/validations` | JSON body: `roleId`, `skillId`, `status`, `note` | Creates `CONFIRMED`/`DISPUTED` validation (201) with updated confidence |
+| `GET` | `/api/validations` | `role`, `skill` | Summary rows per `(roleId, skillId)` with counts and confidence (max 100) |
+| `GET` | `/api/districts/{id}/plan` | `targetRatio`, `expandBelowRatio`, `reviseCoverageThreshold`, `reviseMaxSkills`, `seatsPerTrainer`, `minOpenings` | District training plan (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`), allocations, totals, config |
 | `GET` | `/api/ready` | None | System readiness status (`ready`, `phase`, `synthetic`) |
-
----
 
 ## Project Organization
 
 ```
 skillpath/
-├── backend/
-│   ├── src/main/java/com/skillpath/backend/
-│   │   ├── controller/         # REST API endpoints
-│   │   ├── dto/                # Request and response records
-│   │   ├── exception/          # Custom exceptions and error handlers
-│   │   ├── generator/          # Seeded synthetic data generator
-│   │   ├── model/              # JPA entity classes
-│   │   ├── repository/         # Spring Data JPA repositories
-│   │   └── service/            # Deterministic scoring and aggregation services
-│   ├── src/main/resources/
-│   │   ├── db/migration/       # Flyway SQL migration scripts
-│   │   └── application.properties # Server and scoring configuration
-│   ├── Dockerfile              # Multi-stage production container build
-│   └── pom.xml                 # Maven build file with Java 21 dependencies
-├── frontend/
-│   ├── app/                    # Next.js App Router pages and layouts
-│   │   ├── policy/             # Policymaker analytics views
-│   │   ├── student/            # Student navigator and analysis views
-│   │   ├── login/              # Demo role switcher
-│   │   └── page.tsx            # Landing page
-│   ├── components/             # Reusable UI cards, tables, drawers, and charts
-│   ├── lib/                    # API client and local auth helpers
-│   └── package.json            # Next.js 16 dependencies and build scripts
-├── assets/
-│   └── screenshots/            # UI screenshots gallery directory
-└── run-demo.bat                # Windows PowerShell one-click demo startup script
+├── backend/   # src/main/java/.../{controller,dto,exception,generator,model,repository,service}, resources/db/migration, Dockerfile, pom.xml
+├── frontend/  # app/{policy,student,login,page.tsx}, components/, lib/, package.json
+├── assets/screenshots/  # UI screenshots gallery
+└── run-demo.bat         # Windows one-click demo startup script
 ```
-
----
 
 ## Quick Start
 
-### Method 1: Automated Script (`run-demo.bat`)
-Run the script from the repository root in Windows:
-```cmd
-run-demo.bat
-```
-- Starts the Spring Boot backend on port 8080 with the `seed` profile.
-- Starts the Next.js development server on port 3000.
-- Waits 45 seconds for backend compilation and database initialization, then opens `http://localhost:3000`.
-- Data is held in an in-memory H2 database and resets whenever the backend terminates.
+**Option 1 — Automated:** Run `run-demo.bat` from the repo root (starts backend `:8080` with `seed` profile and frontend `:3000`, waits 45 s, opens `http://localhost:3000`; in-memory H2 resets on stop).
 
-### Method 2: Manual Startup
-
-**Terminal 1 — Backend (Spring Boot):**
+**Option 2 — Manual PowerShell:**
 ```powershell
-cd backend
-.\mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=seed
+cd backend; .\mvnw.cmd spring-boot:run -Dspring-boot.run.profiles=seed
+# Expected: Seeded row counts for all 14 tables: skill=81, skill_alias=22, role=18, district=40, job_posting=40000, posting_skill=284188, course=24, course_skill=129, course_role=27, course_offering=190, placement_outcome=190, employer_validation=0, demand_monthly=128205, training_plan=0
+cd frontend; npm install; npm run dev
+# Expected: - Local: http://localhost:3000
 ```
-Expected output:
-```
-Seeded row counts for all 14 tables: skill=81, skill_alias=22, role=18, district=40, job_posting=40000, posting_skill=284188, course=24, course_skill=129, course_role=27, course_offering=190, placement_outcome=190, employer_validation=0, demand_monthly=128205, training_plan=0
-... Started BackendApplication in ... seconds
-```
-
-**Terminal 2 — Frontend (Next.js):**
-```powershell
-cd frontend
-npm install
-npm run dev
-```
-Expected output:
-```
-- Local: http://localhost:3000
-... Ready in ... ms
-```
-
----
 
 ## Testing
 
-**Backend:** Run unit and integration test suites using the Maven wrapper:
 ```powershell
-cd backend
-.\mvnw.cmd test
+cd backend; .\mvnw.cmd test   # 152 tests passing, 0 failures, 0 errors
+cd frontend; npm test         # 66 Vitest tests passing across 8 test files
 ```
-- **Results:** 152 tests passing, 0 failures, 0 errors.
-
-**Frontend (using `npm`):** Run the Vitest suite from `frontend/`:
-```powershell
-cd frontend
-npm test
-```
-- **Results:** 66 Vitest tests passing across 8 test files.
-
-**Test Coverage:**
-- REST controllers: parameter parsing, validation exceptions, 400/404 handling.
-- Seeded generator: reproducible RNG streams, catalog integrity, banned API checks, and pattern distributions.
-- Deterministic scoring: demand share denominators, momentum deltas, sample-size guards, course coverage calculations, and oversupply ratio thresholds.
-- Seeding & persistence: multi-table population verification, identity sequence synchronization, and conditional validation retention.
-
----
+- **Coverage:** REST controller parsing/400/404 handling; seeded RNG reproducibility and catalog integrity; 14-table seeding, identity sequence sync, and validation retention.
 
 ## Deployment
 
-- **Frontend:** Hosted on Vercel, deploying the Next.js App Router application.
-- **Backend:** Hosted on Render (free tier) via Docker.
-- **Container Build:** `backend/Dockerfile` executes a multi-stage build using Eclipse Temurin 21 JDK (`./mvnw clean install -DskipTests`) and runs `java -jar app.jar` on Eclipse Temurin 21 JRE, exposing port 8080.
-- **Free-Tier Inactivity:** The Render backend container spins down after inactivity. Initial requests after an idle period take roughly a minute and a half to two minutes while the instance boots and initializes; the frontend shows a waking-up banner.
+Frontend runs on Vercel (`https://skillpath-v.vercel.app`); backend runs on Render (free tier, multi-stage Eclipse Temurin 21 Docker build via `backend/Dockerfile`, port 8080). Because Render spins down when idle, initial requests after inactivity take roughly 80 to 100 seconds while the container boots and initializes (shown by a waking-up banner).
 
-### Required Environment Variables
-
-**Backend (H2 local default):**
-- `DB_URL`: JDBC connection URL (defaults to in-memory H2 when unset).
-- `DB_USERNAME`: Database username (default: `sa`).
-- `DB_PASSWORD`: Database password (default: empty).
-- `SPRING_PROFILES_ACTIVE`: Set to `seed,postgres` (what the live site uses). Seeding is skipped when the key tables are already populated.
-
-**Backend (PostgreSQL / Neon live site):**
-- `SPRING_DATASOURCE_URL`: PostgreSQL JDBC connection URL (e.g. `jdbc:postgresql://<neon-host>/neondb?sslmode=require`).
-- `SPRING_DATASOURCE_USERNAME`: PostgreSQL database username.
-- `SPRING_DATASOURCE_PASSWORD`: PostgreSQL database password.
-- `SPRING_PROFILES_ACTIVE`: `SPRING_PROFILES_ACTIVE=seed,postgres` is what the live site uses; seeding is skipped when the key tables are already populated.
-- `GEMINI_API_KEY`: API key for legacy v1 `/api/analyze` fallback.
-
-**Frontend:**
-- `NEXT_PUBLIC_BACKEND_URL`: URL of the backend API (defaults to `http://127.0.0.1:8080` when unset).
-
-Live demo URL: `https://skillpath-v.vercel.app`
-
-The backend runs on a free Render instance that sleeps when idle, so the first visit after a quiet period can take a minute or two to wake up; all data is synthetic.
-
----
+| Variable | Scope | Description |
+|---|---|---|
+| `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | Backend (H2 local) | Optional JDBC URL/credentials; defaults to in-memory H2 (`sa` / empty) |
+| `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Backend (Neon live) | PostgreSQL JDBC URL (`jdbc:postgresql://<neon-host>/neondb?sslmode=require`) and credentials |
+| `SPRING_PROFILES_ACTIVE` | Backend | Set to `seed,postgres` on live; seeding skips when key tables are already populated |
+| `GEMINI_API_KEY` | Backend | API key for legacy v1 `/api/analyze` fallback |
+| `NEXT_PUBLIC_BACKEND_URL` | Frontend | Backend API URL (defaults to `http://127.0.0.1:8080` when unset) |
 
 ## Limitations
 
-- **Synthetic Data:** All 40,000 job postings, courses, offerings, and outcomes are artificially generated by a seeded generator (seed 42). The system contains no real employer, job, or placement data.
-- **Demo-Only Login:** Authentication is simulated via browser `localStorage` to switch between demo roles. There are no user accounts, password checks, or server-side sessions.
-- **In-Memory Storage Locally:** Local instances run against an in-memory H2 database by default; all seeded records reset when the application process stops.
-- **PostgreSQL on Neon:** The live deployment runs on Neon PostgreSQL. Flyway migration, all 14 table row counts and a checksum of the aggregated demand table were verified identical to H2, and all 23 GET endpoints returned identical JSON on a Neon development database. On the live database, row counts and persistence across restarts were checked. The automated test suite runs on H2 only.
-- **Course Coverage Ignores Proficiency:** Coverage scoring evaluates binary presence of a skill in a course, omitting required versus taught proficiency levels (`taught_level`).
-- **Client-Side Student Readiness:** Student readiness percentages are computed inside React components from individual skill demand shares rather than a dedicated backend API.
-- **Unsaved Student Selections:** Student checklist ticks and profile selections persist only in browser `localStorage` or URL query parameters.
-- **Parallel Client-Side Alignment Requests:** The frontend issues up to 24 parallel requests to `/api/courses/{id}/alignment` because no bulk alignment endpoint exists.
-- **Validations Retention:** Validations submitted via `/api/validations` are stored in in-memory H2 locally (resetting on restart) and persist across restarts on the live deployment running on Neon PostgreSQL.
-- **Validation Abuse Protection and Public Demo Authentication:** As a public demonstration, the validation write endpoint has no user authentication. Abuse protection is provided via a hard cap on total stored validations (`skillpath.validations.max-total=2000`, returning HTTP 429 when reached), strict enum validation for status (`CONFIRMED` or `DISPUTED`), and length checks on optional notes (max 500 characters, stored and displayed strictly as plain text).
-- **Legacy v1 Backend Code:** `AnalyzeController` (`/api/analyze`), `SkillMatchService`, `GeminiService`, and `data.json` remain in the backend solely to keep the legacy v1 deployment functional; no v2 frontend pages call them.
-- **Map:** State outlines are simplified for display and there are no district boundary polygons (no clean, current open source covers all post-2014 districts). Dots mark approximate district centres, not city centres. The map is for illustration only.
-
----
+- **Synthetic Data:** All 40,000 postings, courses, offerings, and outcomes are generated by a seeded generator (seed 42); no real employer, job, or placement data exists.
+- **Demo Auth & Open Validations:** Login uses `localStorage` only (no accounts/passwords); `POST /api/validations` has no auth and relies on a 2,000-row cap (`skillpath.validations.max-total=2000`, HTTP 429 when full), `CONFIRMED`/`DISPUTED` enum validation, and 500-char plain-text notes.
+- **Tuned Thresholds:** Thresholds (40% obsolete coverage, 10% retire decline / 40% share, plan ratios, 25 seats/trainer) are tuned defaults, not empirically validated; in seeded data, Course 2 ("Data Science & Machine Learning") omits Machine Learning and Artificial Intelligence.
+- **Course Coverage Ignores Proficiency:** Evaluates binary skill presence and ignores `taught_level`.
+- **Client-Side Student Readiness & Ephemeral State:** Readiness % is computed in React from backend skill shares; ticks/profiles persist only in `localStorage` or URL params.
+- **Parallel Alignment Requests:** Frontend issues up to 24 parallel `/api/courses/{id}/alignment` calls because no bulk alignment endpoint exists.
+- **Local H2 vs. Neon PostgreSQL:** Local runs/tests use in-memory H2 (resets on stop, including validations); live runs on Neon PostgreSQL (persists across restarts; Flyway, 14 table counts, `demand_monthly` hash, and 23 GET endpoints verified identical on Neon dev, while automated tests run on H2 only).
+- **Free-Tier Cold Start:** Render sleeps when idle, causing an ~80–100 s wake delay on first visit.
+- **Map:** Simplified state outlines, no district boundary polygons (no clean open source covers all post-2014 districts), and approximate district centres (not city centres); for illustration only.
+- **Legacy v1 Backend Code:** `AnalyzeController` (`/api/analyze`), `SkillMatchService`, `GeminiService`, and `data.json` remain for legacy v1 only; no v2 pages call them.
 
 ## Data and map attribution
 
