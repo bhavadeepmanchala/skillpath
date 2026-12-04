@@ -598,6 +598,72 @@ export async function fetchDistrictPlan(
   return res.json()
 }
 
+export interface CourseSuggestionRoleItem {
+  roleId: number
+  roleName: string
+  openings: number
+  supply: number
+  unmet: number
+}
+
+export interface CourseSuggestionItem {
+  courseId: number
+  courseName: string
+  coverage: number
+  openings: number
+  supply: number
+  unmetOpenings: number
+  score: number
+  suggestedSeats: number
+  trainersNeeded: number
+  roles: CourseSuggestionRoleItem[]
+}
+
+export interface CourseSuggestionsResponse {
+  districtId: number
+  districtName: string
+  windowMonths: number
+  latestOfferingYear: number
+  candidateCount: number
+  insufficientDataCount: number
+  items: CourseSuggestionItem[]
+  synthetic: boolean
+}
+
+export async function fetchCourseSuggestions(
+  districtId: number,
+  signal?: AbortSignal
+): Promise<CourseSuggestionsResponse> {
+  const url = `${BACKEND_URL}/api/districts/${districtId}/course-suggestions`
+  const res = await fetch(url, { cache: "no-store", signal })
+
+  if (res.status === 503) {
+    const retryAfterHeader = res.headers.get("Retry-After")
+    const retryAfter = retryAfterHeader ? parseInt(retryAfterHeader, 10) : 5
+    let msg = "Data is still loading, try again shortly"
+    try {
+      const data = await res.json()
+      if (data.message) msg = data.message
+    } catch {}
+    throw new DistrictPlanNotReadyError(msg, isNaN(retryAfter) ? 5 : retryAfter)
+  }
+
+  if (res.status === 404) {
+    let msg = "District not found"
+    try {
+      const data = await res.json()
+      if (data.message) msg = data.message
+    } catch {}
+    throw new DistrictNotFoundError(msg)
+  }
+
+  if (!res.ok) {
+    throw new Error(`Course suggestions failed with status ${res.status}`)
+  }
+
+  return res.json()
+}
+
 export interface CourseRecommendationItem {
   skillId: number
   skillName: string

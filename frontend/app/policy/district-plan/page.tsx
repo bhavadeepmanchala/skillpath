@@ -25,12 +25,15 @@ import {
 import {
   fetchDistricts,
   fetchDistrictPlan,
+  fetchCourseSuggestions,
   DistrictPlanNotReadyError,
   DistrictNotFoundError,
   type DistrictDemandItem,
   type DistrictPlanResponse,
   type DistrictPlanCourseItem,
   type DistrictPlanAction,
+  type CourseSuggestionsResponse,
+  type CourseSuggestionItem,
 } from "@/lib/demand-api"
 import {
   PageHeader,
@@ -48,12 +51,15 @@ import {
   ErrorState,
   EmptyState,
   Skeleton,
+  TypographicList,
+  TypographicRow,
 } from "@/components/ui-kit"
 import { computeDumbbellScale } from "@/lib/dumbbell"
 import {
   formatPercent,
   formatInteger,
   pluralize,
+  buildCourseSuggestionsFinding,
 } from "@/lib/findings"
 
 function formatReason(reason: string): string {
@@ -171,6 +177,24 @@ function DistrictPlanContent() {
   const [selectedCourse, setSelectedCourse] = useState<DistrictPlanCourseItem | null>(null)
   const [isDrawerOpen, setIsDrawerOpen] = useState(false)
 
+  // Course suggestions state (independent of plan fetch)
+  const [suggestionsCache, setSuggestionsCache] = useState<
+    Record<string, CourseSuggestionsResponse>
+  >({})
+  const [suggestions, setSuggestions] = useState<CourseSuggestionsResponse | null>(null)
+  const [suggestionsLoading, setSuggestionsLoading] = useState(false)
+  const [suggestionsError, setSuggestionsError] = useState<string | null>(null)
+  const [suggestionsNotFound, setSuggestionsNotFound] = useState(false)
+  const [suggestionsRetrying, setSuggestionsRetrying] = useState(false)
+  const [suggestionsRetryAttempt, setSuggestionsRetryAttempt] = useState(0)
+  const suggestionsRetryTimerRef = useRef<NodeJS.Timeout | null>(null)
+  const suggestionsAbortRef = useRef<AbortController | null>(null)
+  const suggestionsReqSeqRef = useRef(0)
+
+  // Suggestion drawer state
+  const [selectedSuggestion, setSelectedSuggestion] = useState<CourseSuggestionItem | null>(null)
+  const [isSuggestionDrawerOpen, setIsSuggestionDrawerOpen] = useState(false)
+
   // Load districts catalog on mount
   useEffect(() => {
     let mounted = true
@@ -216,11 +240,23 @@ function DistrictPlanContent() {
     }
   }, [])
 
+  const clearSuggestionsPending = useCallback(() => {
+    if (suggestionsRetryTimerRef.current) {
+      clearTimeout(suggestionsRetryTimerRef.current)
+      suggestionsRetryTimerRef.current = null
+    }
+    if (suggestionsAbortRef.current) {
+      suggestionsAbortRef.current.abort()
+      suggestionsAbortRef.current = null
+    }
+  }, [])
+
   useEffect(() => {
     return () => {
       clearRetryTimer()
+      clearSuggestionsPending()
     }
-  }, [clearRetryTimer])
+  }, [clearRetryTimer, clearSuggestionsPending])
 
   // Preselect validated ?district=<id> param once districts catalog loads (or changes via Command Palette)
   useEffect(() => {
@@ -322,14 +358,119 @@ function DistrictPlanContent() {
     loadPlan(selectedDistrictId)
   }, [selectedDistrictId, loadPlan])
 
+  // Fetch course suggestions independently with 503 retry & stale-response guard
+  const loadSuggestions = useCallback(
+    async (districtIdStr: string, forceRefetch = false, attempt = 0) => {
+      clearSuggestionsPending()
+      const reqSeq = ++suggestionsReqSeqRef.current
+
+      if (!districtIdStr) {
+        setSuggestions(null)
+        setSuggestionsError(null)
+        setSuggestionsNotFound(false)
+        setSuggestionsLoading(false)
+        setSuggestionsRetrying(false)
+        setSuggestionsRetryAttempt(0)
+        return
+      }
+
+      if (!forceRefetch && suggestionsCache[districtIdStr]) {
+        setSuggestions(suggestionsCache[districtIdStr])
+        setSuggestionsError(null)
+        setSuggestionsNotFound(false)
+        setSuggestionsLoading(false)
+        setSuggestionsRetrying(false)
+        setSuggestionsRetryAttempt(0)
+        return
+      }
+
+      setSuggestionsLoading(true)
+      setSuggestionsError(null)
+      setSuggestionsNotFound(false)
+      if (attempt === 0) {
+        setSuggestionsRetrying(false)
+        setSuggestionsRetryAttempt(0)
+      }
+
+      const idNum = parseInt(districtIdStr, 10)
+      if (isNaN(idNum)) {
+        setSuggestionsLoading(false)
+        setSuggestionsNotFound(true)
+        return
+      }
+
+      const controller = new AbortController()
+      suggestionsAbortRef.current = controller
+
+      try {
+        const data = await fetchCourseSuggestions(idNum, controller.signal)
+        if (reqSeq !== suggestionsReqSeqRef.current) return
+        setSuggestions(data)
+        setSuggestionsCache((prev) => ({ ...prev, [districtIdStr]: data }))
+        setSuggestionsError(null)
+        setSuggestionsNotFound(false)
+        setSuggestionsLoading(false)
+        setSuggestionsRetrying(false)
+        setSuggestionsRetryAttempt(0)
+      } catch (err: unknown) {
+        if (reqSeq !== suggestionsReqSeqRef.current) return
+        if (err instanceof DOMException && err.name === "AbortError") return
+        if (err instanceof Error && err.name === "AbortError") return
+
+        if (err instanceof DistrictPlanNotReadyError) {
+          if (attempt < 6) {
+            const nextAttempt = attempt + 1
+            setSuggestionsRetrying(true)
+            setSuggestionsRetryAttempt(nextAttempt)
+            setSuggestionsLoading(true)
+            suggestionsRetryTimerRef.current = setTimeout(() => {
+              loadSuggestions(districtIdStr, true, nextAttempt)
+            }, 5000)
+            return
+          } else {
+            setSuggestionsRetrying(false)
+            setSuggestionsLoading(false)
+            setSuggestionsError("Data is still loading. Please try again shortly.")
+            return
+          }
+        }
+
+        if (err instanceof DistrictNotFoundError) {
+          setSuggestionsLoading(false)
+          setSuggestionsRetrying(false)
+          setSuggestionsNotFound(true)
+          return
+        }
+
+        setSuggestionsLoading(false)
+        setSuggestionsRetrying(false)
+        const message =
+          err instanceof Error ? err.message : "Failed to load unoffered course suggestions."
+        setSuggestionsError(message)
+      }
+    },
+    [clearSuggestionsPending, suggestionsCache]
+  )
+
+  useEffect(() => {
+    loadSuggestions(selectedDistrictId)
+  }, [selectedDistrictId, loadSuggestions])
+
   const handleDistrictChange = (val: string) => {
     clearRetryTimer()
+    clearSuggestionsPending()
     setSelectedDistrictId(val)
   }
 
   const handleManualRetry = () => {
     if (selectedDistrictId) {
       loadPlan(selectedDistrictId, true, 0)
+    }
+  }
+
+  const handleSuggestionsRetry = () => {
+    if (selectedDistrictId) {
+      loadSuggestions(selectedDistrictId, true, 0)
     }
   }
 
@@ -341,6 +482,15 @@ function DistrictPlanContent() {
 
   const closeDrawer = () => {
     setIsDrawerOpen(false)
+  }
+
+  const openSuggestionDrawer = (item: CourseSuggestionItem) => {
+    setSelectedSuggestion(item)
+    setIsSuggestionDrawerOpen(true)
+  }
+
+  const closeSuggestionDrawer = () => {
+    setIsSuggestionDrawerOpen(false)
   }
 
   // Sorted course cards: "actions that need attention come first"
@@ -386,6 +536,15 @@ function DistrictPlanContent() {
     return `${plan.districtName} training capacity is well-aligned with local employer demand across all ${plan.items.length} offered courses.`
   }, [plan])
 
+  const suggestionsFindingHeadline = useMemo(() => {
+    if (!suggestions) return ""
+    return buildCourseSuggestionsFinding({
+      districtName: suggestions.districtName,
+      candidateCount: suggestions.candidateCount,
+      items: suggestions.items,
+    })
+  }, [suggestions])
+
   return (
     <div className="space-y-5 animate-page-enter">
       {/* 1. Page Header with standfirst */}
@@ -407,6 +566,19 @@ function DistrictPlanContent() {
           className="w-full sm:w-auto sm:min-w-[260px]"
         />
       </FilterBar>
+
+      {/* Discoverability anchor for unoffered course suggestions */}
+      {selectedDistrictId && (
+        <p className="text-xs text-muted-foreground">
+          <a
+            href="#course-suggestions"
+            className="inline-flex items-center gap-1 font-medium text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 rounded"
+          >
+            <span>Also below: courses this district does not offer yet</span>
+            <ArrowRight className="h-3 w-3 shrink-0" aria-hidden="true" />
+          </a>
+        </p>
+      )}
 
       {/* 503 Retrying Notification Banner */}
       {isRetrying && (
@@ -669,6 +841,154 @@ function DistrictPlanContent() {
         </div>
       )}
 
+      {/* ================================================================= */}
+      {/* Unoffered Course Suggestions Section (Independent Fetch)          */}
+      {/* ================================================================= */}
+      {selectedDistrictId && (
+        <section id="course-suggestions" className="space-y-4 pt-2 scroll-mt-24">
+          <SectionHeader
+            title="Courses this district does not offer yet"
+            subtitle="Ranked by unmet local employer openings weighted by curriculum coverage. Click or press Enter on any row for role-level breakdown."
+          />
+
+          {/* 503 Retrying Banner for suggestions */}
+          {suggestionsRetrying && (
+            <div className="flex items-center justify-between gap-3 p-3.5 rounded-lg border border-attention/30 bg-attention-subtle text-attention-foreground text-xs shadow-resting animate-pulse">
+              <div className="flex items-center gap-2">
+                <RefreshCw className="h-4 w-4 animate-spin shrink-0 text-attention" aria-hidden="true" />
+                <span className="font-semibold">
+                  Data is still loading, retrying (attempt {suggestionsRetryAttempt} of 6)
+                </span>
+              </div>
+              <span className="text-[11px] text-muted-foreground">Retrying every 5 seconds</span>
+            </div>
+          )}
+
+          {/* Loading Skeleton */}
+          {suggestionsLoading && !suggestionsRetrying && (
+            <div className="space-y-4">
+              <div className="space-y-2 border-l-[3px] border-border pl-3.5">
+                <Skeleton className="h-5 w-4/5" />
+                <Skeleton className="h-3.5 w-2/3" />
+              </div>
+              <div className="divide-y divide-border/70 border-y border-border/70">
+                {Array.from({ length: 3 }).map((_, i) => (
+                  <div key={i} className="py-3 flex items-center justify-between gap-4">
+                    <div className="space-y-1.5 flex-1">
+                      <Skeleton className="h-4 w-56" />
+                      <Skeleton className="h-3 w-40" />
+                    </div>
+                    <Skeleton className="h-5 w-16" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 404 State */}
+          {suggestionsNotFound && !suggestionsLoading && (
+            <ErrorState
+              message="District not found"
+              description="Could not find unoffered course suggestions for the requested district."
+              onRetry={handleSuggestionsRetry}
+            />
+          )}
+
+          {/* Error State */}
+          {suggestionsError && !suggestionsLoading && (
+            <ErrorState
+              message={suggestionsError}
+              description="Could not load unoffered course suggestions."
+              onRetry={handleSuggestionsRetry}
+            />
+          )}
+
+          {/* Empty & Content States */}
+          {suggestions && !suggestionsLoading && !suggestionsError && !suggestionsNotFound && (
+            <div className="space-y-4">
+              <FindingHeadline
+                kicker="Unoffered Course Demand"
+                sentence={suggestionsFindingHeadline}
+              >
+                <SourceCaption
+                  showSynthetic={false}
+                  scope={suggestions.districtName}
+                  window={`Last ${suggestions.windowMonths} months`}
+                  note={`unmet openings = estimated openings minus seats already offered in this district, checked against ${pluralize(
+                    suggestions.candidateCount,
+                    "course"
+                  )} not offered here. Ranked by unmet openings x coverage.`}
+                />
+              </FindingHeadline>
+
+              <p className="text-xs text-muted-foreground leading-relaxed max-w-[65ch]">
+                Unmet openings are a demand signal, not a staffing plan. Seats shown are an upper
+                bound that would cover all unmet openings.
+              </p>
+
+              {suggestions.insufficientDataCount > 0 && (
+                <p className="text-xs text-muted-foreground">
+                  {pluralize(
+                    suggestions.insufficientDataCount,
+                    "course has",
+                    "courses have"
+                  )}{" "}
+                  too few openings to judge.
+                </p>
+              )}
+
+              {suggestions.items.length === 0 ? (
+                <EmptyState
+                  title="No unmet demand found"
+                  description={`No unmet demand was found among the ${formatInteger(
+                    suggestions.candidateCount
+                  )} courses checked.`}
+                />
+              ) : (
+                <TypographicList
+                  totalCount={suggestions.items.length}
+                  visibleCount={suggestions.items.length}
+                  showAll={true}
+                  itemLabel="courses"
+                >
+                  {suggestions.items.map((item, idx) => (
+                    <TypographicRow
+                      key={item.courseId}
+                      rank={idx + 1}
+                      title={item.courseName}
+                      subtitle={item.roles.map((r) => r.roleName).join(", ")}
+                      staggerIndex={idx}
+                      onClick={() => openSuggestionDrawer(item)}
+                      ariaLabel={`${item.courseName}: ${formatInteger(
+                        item.unmetOpenings
+                      )} unmet openings, ${formatPercent(
+                        item.coverage,
+                        1,
+                        true
+                      )} coverage, up to ${formatInteger(
+                        item.suggestedSeats
+                      )} seats, ${pluralize(item.trainersNeeded, "trainer")} needed`}
+                      badges={
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-muted-foreground">
+                          <span>{formatPercent(item.coverage, 1, true)} coverage</span>
+                          <span>
+                            Up to {formatInteger(item.suggestedSeats)}{" "}
+                            {item.suggestedSeats === 1 ? "seat" : "seats"}
+                          </span>
+                          <span>{pluralize(item.trainersNeeded, "trainer")} needed</span>
+                        </div>
+                      }
+                      primaryFigure={formatInteger(item.unmetOpenings)}
+                      secondaryFigure="unmet"
+                    />
+                  ))}
+                </TypographicList>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
       {/* 4. Detail Drawer (1-click drilldown) */}
       <Drawer
         isOpen={isDrawerOpen}
@@ -864,6 +1184,67 @@ function DistrictPlanContent() {
                 <span>View course recommendations</span>
                 <ArrowRight className="h-3.5 w-3.5" />
               </Link>
+            </div>
+          </div>
+        )}
+      </Drawer>
+
+      {/* 5. Unoffered Course Suggestion Detail Drawer */}
+      <Drawer
+        isOpen={isSuggestionDrawerOpen}
+        onClose={closeSuggestionDrawer}
+        title={selectedSuggestion?.courseName || "Course Suggestion Detail"}
+        subtitle={`District: ${suggestions?.districtName || "District"} · Formula: score = unmet openings × coverage / 100`}
+        width="w-[min(520px,100vw)]"
+      >
+        {selectedSuggestion && suggestions && (
+          <div className="space-y-6 text-xs">
+            <div className="p-4 rounded-lg border border-border bg-card space-y-2">
+              <p className="text-muted-foreground leading-relaxed">
+                Formula: <strong className="text-foreground">score = unmet openings × coverage / 100</strong>
+              </p>
+              <div className="grid grid-cols-2 gap-3 pt-2 border-t border-border/50">
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                    Curriculum Coverage
+                  </span>
+                  <span className="font-serif text-xl font-bold tabular-nums text-foreground">
+                    {formatPercent(selectedSuggestion.coverage, 1, true)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground block">
+                    Priority Score
+                  </span>
+                  <span className="font-serif text-xl font-bold tabular-nums text-foreground">
+                    {selectedSuggestion.score.toFixed(2)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <h4 className="font-semibold text-foreground uppercase tracking-wider text-[11px]">
+                Linked Roles Breakdown ({selectedSuggestion.roles.length})
+              </h4>
+              <div className="divide-y divide-border/70 border-y border-border/70">
+                {selectedSuggestion.roles.map((role, idx) => (
+                  <TypographicRow
+                    key={role.roleId}
+                    rank={idx + 1}
+                    title={role.roleName}
+                    staggerIndex={idx}
+                    badges={
+                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-muted-foreground">
+                        <span>{formatInteger(role.openings)} openings</span>
+                        <span>{formatInteger(role.supply)} supply</span>
+                      </div>
+                    }
+                    primaryFigure={formatInteger(role.unmet)}
+                    secondaryFigure="unmet"
+                  />
+                ))}
+              </div>
             </div>
           </div>
         )}

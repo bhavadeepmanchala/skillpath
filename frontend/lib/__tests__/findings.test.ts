@@ -13,6 +13,7 @@ import {
   buildOversupplyFinding,
   buildRecommendationFinding,
   buildReadinessFinding,
+  buildCourseSuggestionsFinding,
   splitFindingIntoSegments,
 } from "../findings"
 import { LOW_SAMPLE_THRESHOLD } from "../demand-api"
@@ -211,6 +212,135 @@ describe("sentence builders and fallbacks", () => {
     expect(highlighted).toContain("+6.0 pp")
     expect(segs.map((s) => s.text).join("")).toBe(
       "Kubernetes leads demand growth for Software Engineer, appearing in 31% of postings (+6.0 pp over the trailing 3-month window)."
+    )
+  })
+
+  it("builds course suggestions finding for several items", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Ahmedabad",
+        candidateCount: 21,
+        items: [
+          { courseName: "Automated Manufacturing & Robotics", unmetOpenings: 144 },
+          { courseName: "Cloud Infrastructure", unmetOpenings: 90 },
+          { courseName: "Data Engineering", unmetOpenings: 60 },
+          { courseName: "Cybersecurity", unmetOpenings: 45 },
+          { courseName: "Embedded Systems", unmetOpenings: 30 },
+        ],
+      })
+    ).toBe(
+      "Ahmedabad has unmet openings for 5 courses it does not offer; the top-ranked is Automated Manufacturing & Robotics, with 144 unmet openings."
+    )
+  })
+
+  it("names items[0] as top-ranked even when a later item has more unmetOpenings", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Ahmedabad",
+        candidateCount: 21,
+        items: [
+          { courseName: "Automated Manufacturing & Robotics", unmetOpenings: 144 },
+          { courseName: "Full Stack Web Development", unmetOpenings: 156 },
+        ],
+      })
+    ).toBe(
+      "Ahmedabad has unmet openings for 2 courses it does not offer; the top-ranked is Automated Manufacturing & Robotics, with 144 unmet openings."
+    )
+  })
+
+  it("builds course suggestions finding for exactly one item (singular)", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Jodhpur",
+        candidateCount: 22,
+        items: [{ courseName: "Solar Technician", unmetOpenings: 1 }],
+      })
+    ).toBe(
+      "Jodhpur has unmet openings for 1 course it does not offer: Solar Technician with 1 unmet opening."
+    )
+  })
+
+  it("rounds fractional unmetOpenings consistently with row figures", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Jodhpur",
+        candidateCount: 22,
+        items: [{ courseName: "Solar Technician", unmetOpenings: 1.4 }],
+      })
+    ).toBe(
+      "Jodhpur has unmet openings for 1 course it does not offer: Solar Technician with 1 unmet opening."
+    )
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Ahmedabad",
+        candidateCount: 21,
+        items: [
+          { courseName: "Automated Manufacturing & Robotics", unmetOpenings: 144.6 },
+          { courseName: "Cloud Infrastructure", unmetOpenings: 90 },
+        ],
+      })
+    ).toBe(
+      "Ahmedabad has unmet openings for 2 courses it does not offer; the top-ranked is Automated Manufacturing & Robotics, with 145 unmet openings."
+    )
+  })
+
+  it("builds course suggestions finding for empty list including candidateCount 1 and 0", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Pune",
+        candidateCount: 21,
+        items: [],
+      })
+    ).toBe("Pune has no unmet openings across 21 unoffered courses checked.")
+
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Shimla",
+        candidateCount: 1,
+        items: [],
+      })
+    ).toBe("Shimla has no unmet openings across 1 unoffered course checked.")
+
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Kohima",
+        candidateCount: 0,
+        items: [],
+      })
+    ).toBe("Kohima has no unmet openings across 0 unoffered courses checked.")
+  })
+
+  it("preserves very long course names in course suggestions finding", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Chennai",
+        candidateCount: 15,
+        items: [
+          {
+            courseName:
+              "Advanced Industrial Automation, PLC Programming & Mechatronics Systems Integration",
+            unmetOpenings: 84,
+          },
+          { courseName: "CNC Machining", unmetOpenings: 40 },
+        ],
+      })
+    ).toBe(
+      "Chennai has unmet openings for 2 courses it does not offer; the top-ranked is Advanced Industrial Automation, PLC Programming & Mechatronics Systems Integration, with 84 unmet openings."
+    )
+  })
+
+  it("formats large unmetOpenings using en-IN grouping in course suggestions finding", () => {
+    expect(
+      buildCourseSuggestionsFinding({
+        districtName: "Bengaluru Urban",
+        candidateCount: 18,
+        items: [
+          { courseName: "Full Stack Development", unmetOpenings: 123456 },
+          { courseName: "Cloud Operations", unmetOpenings: 420 },
+        ],
+      })
+    ).toBe(
+      "Bengaluru Urban has unmet openings for 2 courses it does not offer; the top-ranked is Full Stack Development, with 1,23,456 unmet openings."
     )
   })
 })

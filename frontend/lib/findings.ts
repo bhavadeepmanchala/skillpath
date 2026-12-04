@@ -416,3 +416,34 @@ export function buildGeographicMapSummary(params: {
 
   return `${base}${topPart}${lowSamplePart} The full ranked list of districts follows below.`
 }
+
+/**
+ * Builds a deterministic finding headline for unoffered course suggestions in a district.
+ */
+export function buildCourseSuggestionsFinding(params: {
+  districtName: string
+  candidateCount: number
+  items: ReadonlyArray<{
+    courseName: string
+    unmetOpenings: number
+  }>
+}): string {
+  const { districtName, candidateCount, items } = params
+  if (items.length === 0) {
+    return `${districtName} has no unmet openings across ${pluralize(
+      candidateCount,
+      "unoffered course"
+    )} checked.`
+  }
+
+  const top = items[0]
+  const unmetText = pluralize(Math.round(top.unmetOpenings), "unmet opening")
+  if (items.length === 1) {
+    return `${districtName} has unmet openings for 1 course it does not offer: ${top.courseName} with ${unmetText}.`
+  }
+
+  return `${districtName} has unmet openings for ${pluralize(
+    items.length,
+    "course"
+  )} it does not offer; the top-ranked is ${top.courseName}, with ${unmetText}.`
+}
