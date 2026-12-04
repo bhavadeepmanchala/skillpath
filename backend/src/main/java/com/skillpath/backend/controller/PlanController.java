@@ -1,8 +1,10 @@
 package com.skillpath.backend.controller;
 
+import com.skillpath.backend.dto.CourseSuggestionsResponse;
 import com.skillpath.backend.dto.DistrictPlanResponse;
 import com.skillpath.backend.exception.BadRequestException;
 import com.skillpath.backend.exception.ResourceNotFoundException;
+import com.skillpath.backend.service.CourseSuggestionService;
 import com.skillpath.backend.service.PlanService;
 import com.skillpath.backend.service.ReadinessService;
 import java.util.Map;
@@ -23,10 +25,16 @@ import org.springframework.web.bind.annotation.RestController;
 public class PlanController {
 
     private final PlanService planService;
+    private final CourseSuggestionService courseSuggestionService;
     private final ReadinessService readinessService;
 
-    public PlanController(PlanService planService, ReadinessService readinessService) {
+    public PlanController(
+        PlanService planService,
+        CourseSuggestionService courseSuggestionService,
+        ReadinessService readinessService
+    ) {
         this.planService = planService;
+        this.courseSuggestionService = courseSuggestionService;
         this.readinessService = readinessService;
     }
 
@@ -58,6 +66,21 @@ public class PlanController {
             seatsPerTrainer,
             minOpenings
         );
+        return ResponseEntity.ok(response);
+    }
+
+    @GetMapping("/{id}/course-suggestions")
+    public ResponseEntity<?> getCourseSuggestions(@PathVariable("id") Long id) {
+        if (!readinessService.getReadiness().ready()) {
+            return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE)
+                .header(HttpHeaders.RETRY_AFTER, "5")
+                .body(Map.of(
+                    "error", "Data is still loading, try again shortly",
+                    "message", "Data is still loading, try again shortly"
+                ));
+        }
+
+        CourseSuggestionsResponse response = courseSuggestionService.getCourseSuggestions(id);
         return ResponseEntity.ok(response);
     }
 
