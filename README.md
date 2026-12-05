@@ -39,7 +39,7 @@ The backend runs on a free tier and sleeps when idle, so the first visit shows a
 - **Deterministic scoring:** All numbers come from deterministic backend code (no AI-generated numbers; student readiness is computed in the frontend from backend demand shares).
 - **Reproducible synthetic data:** Seeded generator (seed 42) produces identical table counts (40,000 postings, 81 skills, 18 roles, 40 districts, 24 courses) and an identical `demand_monthly` hash across runs.
 - **Spring Boot 4 + Flyway + JPA:** Uses PostgreSQL on Neon in production and H2 in-memory for tests and local runs.
-- **Tested with CI:** 152 backend tests and 66 frontend tests run on GitHub Actions CI.
+- **Tested with CI:** 159 backend tests and 73 frontend tests run on GitHub Actions CI.
 - **Honest limitations:** Synthetic data, demo-only login, and tuned thresholds are documented in full.
 
 **Tech stack:** Java 21 · Spring Boot 4.1.1 · Flyway · PostgreSQL (Neon) / H2 · Next.js 16.4.5 · React 19
@@ -122,7 +122,7 @@ The Next.js client renders policymaker and student interfaces, communicating via
 4. **Job Market Trends (`/policy/job-market-trends`):** Emerging and declining skills by momentum delta with monthly trend drawers.
 5. **Geographic Insights (`/policy/geographic-insights`):** Interactive India map (40 district dots, zoom/pan, date/state/search filters) and ranked district list.
 6. **Course Recommendations (`/policy/course-recommendations`):** Ranked skills to add and retire for a chosen course and optional district.
-7. **District Plan (`/policy/district-plan`):** Per-district course actions (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`) with seat and trainer allocations.
+7. **District Plan (`/policy/district-plan`):** Per-district course actions (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`) with seat and trainer allocations, plus ranked suggestions for unoffered courses.
 8. **Employer Validation (`/policy/employer-validation`):** Employers confirm or dispute `(role, skill)` pairs; updates confidence without altering demand counts.
 
 **Student**
@@ -140,10 +140,11 @@ The Next.js client renders policymaker and student interfaces, communicating via
 - **Gap Score:** `Gap Score = Demand Share (last 3m) * (1.0 - Course Coverage) * Growth Factor`.
 - **Recommendations (Add & Retire):** Over 3-month windows (`min-postings=20`): **ADD** untaught skills with `Demand Share (latest) >= min-share-for-add` (0.05), ranked by `Score = Demand Share (latest) * (1 + max(0, Relative Growth))` (avoids zeroing flat core skills); **RETIRE** taught skills with `Trend < 0`, `Relative Growth <= -retire-min-decline` (0.10), and `Demand Share (latest) <= retire-max-share` (0.40), ranked by relative growth asc, latest share asc, skill ID.
 - **District Training Plan (`GET /api/districts/{id}/plan`):** Ordered `REDUCE` > `REVISE` > `EXPAND` > `KEEP`, ratio desc, course ID asc. `INSUFFICIENT_DATA` (`estimatedOpenings < skillpath.flags.min-openings`, 20) -> `KEEP` unchanged. `REDUCE` (`oversupplied == true`, `OVERSUPPLIED`) or `EXPAND` (`ratio < skillpath.plan.expand-below-ratio`, 0.70, `UNDER_SUPPLIED`) -> `recommendedSeats = ceil(estimatedOpenings * targetRatio)`. `REVISE` (`obsolete == true` -> `OBSOLETE`, or `coverage < skillpath.plan.revise-coverage-threshold`, 40.0% -> `LOW_COVERAGE`) keeps seats and carries top `skillpath.plan.revise-max-skills` (3) ADD/RETIRE skills. `KEEP` -> `WITHIN_RANGE`, `trainerChange = 0`. For `REDUCE`, `trainersNeeded = ceil(recommendedSeats / seats-per-trainer)`; for `EXPAND`, `max(trainers, ceil(recommendedSeats / seats-per-trainer))`. Config: `skillpath.plan.target-ratio=1.0`, `expand-below-ratio=0.7`, `revise-coverage-threshold=40.0`, `revise-max-skills=3`, `seats-per-trainer=25`.
+- **District Course Suggestions (`GET /api/districts/{id}/course-suggestions`):** Evaluates unoffered courses with `coverage >= skillpath.suggestions.min-coverage` (40.0%), ranking the top `skillpath.suggestions.max-items` (5) by `Score = Unmet Openings * Coverage / 100` (where unmet openings equal linked-role openings minus offered seats).
 - **Employer Validation Confidence:** `Confidence = (Confirmed + 1) / (Confirmed + Disputed + 2)` (0.5 at 0/0, 0.667 at 1/0 or 3/1, 0.333 at 0/1; strictly in (0, 1); demand counts unchanged).
 - **Worked Example (Oversupply):** 100 seats and 40 postings in 12 months (`scalingFactor = 1.0`, `estimatedOpenings = 40 >= 20`) gives `100 / 40 = 2.50 > 1.5` -> `lowSample = false`, `oversupplied = true`.
 
-Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `CourseObsoleteFlagsTest`, `DemandControllerTest`, `DemandTrendsControllerTest`, `FlagControllerTest`, `AlignmentControllerTest`, `CoursePatternsIntegrationTest`, `ValidationControllerTest`, and `DistrictPlanControllerTest`.
+Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `CourseObsoleteFlagsTest`, `DemandControllerTest`, `DemandTrendsControllerTest`, `FlagControllerTest`, `AlignmentControllerTest`, `CoursePatternsIntegrationTest`, `ValidationControllerTest`, `DistrictPlanControllerTest`, `CourseSuggestionControllerTest`, and `CourseSuggestionSeededIntegrationTest`.
 
 ## API Reference
 
@@ -164,6 +165,7 @@ Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `Cour
 | `POST` | `/api/validations` | JSON body: `roleId`, `skillId`, `status`, `note` | Creates `CONFIRMED`/`DISPUTED` validation (201) with updated confidence |
 | `GET` | `/api/validations` | `role`, `skill` | Summary rows per `(roleId, skillId)` with counts and confidence (max 100) |
 | `GET` | `/api/districts/{id}/plan` | `targetRatio`, `expandBelowRatio`, `reviseCoverageThreshold`, `reviseMaxSkills`, `seatsPerTrainer`, `minOpenings` | District training plan (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`), allocations, totals, config |
+| `GET` | `/api/districts/{id}/course-suggestions` | None | Ranked unoffered course suggestions (`score`, `unmetOpenings`, `coverage`, `suggestedSeats`, `trainersNeeded`), config |
 | `GET` | `/api/ready` | None | System readiness status (`ready`, `phase`, `synthetic`) |
 
 ## Project Organization
@@ -191,8 +193,8 @@ cd frontend; npm install; npm run dev
 ## Testing
 
 ```powershell
-cd backend; .\mvnw.cmd test   # 152 tests passing, 0 failures, 0 errors
-cd frontend; npm test         # 66 Vitest tests passing across 8 test files
+cd backend; .\mvnw.cmd test   # 159 tests passing, 0 failures, 0 errors
+cd frontend; npm test         # 73 Vitest tests passing across 8 test files
 ```
 - **Coverage:** REST controller parsing/400/404 handling; seeded RNG reproducibility and catalog integrity; 14-table seeding, identity sequence sync, and validation retention.
 
@@ -229,7 +231,6 @@ State boundaries: Data{Meet} Community Maps (https://github.com/datameet/maps), 
 
 ## Roadmap
 
-- Suggest new courses for a district (the second half of the district plan; today it only covers courses already offered).
 - A bulk alignment endpoint to replace the 18 to 24 parallel course calls on the student pages and the Skill Gap Explorer.
 - A non-blocking flags warm-up to shorten the cold-start wake time of the free backend.
 - Gemini-powered plain-text explanations for v2 scores and reports.
