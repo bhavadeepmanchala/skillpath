@@ -9,8 +9,9 @@
 [![Spring Boot 4.1.1](https://img.shields.io/badge/Spring_Boot-4.1.1-6DB33F?logo=springboot&logoColor=white)](https://spring.io/projects/spring-boot)
 [![Next.js 16.4.5](https://img.shields.io/badge/Next.js-16.4.5-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
 [![Flyway](https://img.shields.io/badge/Flyway-Schema_Migrations-CC0200?logo=flyway&logoColor=white)](https://flywaydb.org/)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-[What it is](#what-it-is) • [Live demo](#live-demo) • [Highlights](#highlights) • [Screenshots](#screenshots) • [Architecture](#system-architecture) • [Core Capabilities](#core-capabilities) • [Scoring](#how-the-scoring-works) • [API Reference](#api-reference) • [Project Organization](#project-organization) • [Quick Start](#quick-start) • [Testing](#testing) • [Deployment](#deployment) • [Limitations](#limitations) • [Data & Attribution](#data-and-map-attribution) • [Roadmap](#roadmap)
+[What it is](#what-it-is) • [Live demo](#live-demo) • [Highlights](#highlights) • [Screenshots](#screenshots) • [Architecture](#system-architecture) • [Core Capabilities](#core-capabilities) • [Scoring](#how-the-scoring-works) • [API Reference](#api-reference) • [Project Organization](#project-organization) • [Quick Start](#quick-start) • [Testing](#testing) • [Deployment](#deployment) • [Limitations](#limitations) • [Data & Attribution](#data-and-map-attribution) • [License](#license) • [Roadmap](#roadmap)
 
 </div>
 
@@ -226,6 +227,10 @@ Frontend runs on Vercel (`https://skillpath-v.vercel.app`); backend runs on Rend
 ## Data and map attribution
 
 State boundaries: Data{Meet} Community Maps (https://github.com/datameet/maps), CC BY 4.0 / CC BY 2.5 India (https://creativecommons.org/licenses/by/4.0/, https://creativecommons.org/licenses/by/2.5/in/), simplified for display. District dots are approximate district centres derived from geoBoundaries / Pathways Data Pvt. Ltd. (lgdirectory.gov.in), made available under the Open Database License (https://opendatacommons.org/licenses/odbl/1-0/). Map for illustration only. All job postings, courses and outcomes are synthetic.
+
+## License
+
+SkillPath source code is released under the [MIT License](LICENSE). The map data keeps its own licenses, listed in Data and map attribution above; all job postings, courses and outcomes are synthetic.
 
 ---
 
