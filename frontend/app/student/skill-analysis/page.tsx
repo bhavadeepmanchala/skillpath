@@ -38,7 +38,7 @@ import {
   fetchRoles,
   fetchSkills,
   fetchCourses,
-  fetchCourseAlignment,
+  fetchBulkCourseAlignments,
   fetchTopSkills,
   fetchDemandTrends,
   isLowSample,
@@ -207,7 +207,7 @@ function SkillAnalysisContent() {
 
   // 3. Load course alignments for target role (non-blocking)
   const loadAlignments = useCallback(async () => {
-    if (!resolvedRoleId || courses.length === 0) return
+    if (!resolvedRoleId) return
     const roleIdNum = Number(resolvedRoleId)
     if (isNaN(roleIdNum)) return
 
@@ -221,10 +221,11 @@ function SkillAnalysisContent() {
     setAlignmentsLoading(true)
     setAlignmentsError(null)
 
+    const controller = new AbortController()
     try {
-      // Parallel alignment calls across all catalog courses; a bulk endpoint would be better later.
-      const results = await Promise.all(
-        courses.map((c) => fetchCourseAlignment(c.id, { roleId: roleIdNum }))
+      const results = await fetchBulkCourseAlignments(
+        { roleId: roleIdNum },
+        controller.signal
       )
       if (activeRoleRef.current === resolvedRoleId) {
         setAlignmentCache((prev) => ({ ...prev, [resolvedRoleId]: results }))
@@ -239,13 +240,13 @@ function SkillAnalysisContent() {
         setAlignmentsLoading(false)
       }
     }
-  }, [resolvedRoleId, courses, alignmentCache])
+  }, [resolvedRoleId, alignmentCache])
 
   useEffect(() => {
-    if (currentRole && courses.length > 0) {
+    if (currentRole) {
       loadAlignments()
     }
-  }, [currentRole, courses, loadAlignments])
+  }, [currentRole, loadAlignments])
 
   // 4. Load closest role fits across every role
   const loadRoleFits = useCallback(async () => {

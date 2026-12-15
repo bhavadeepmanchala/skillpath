@@ -447,6 +447,35 @@ export async function fetchCourseAlignment(
   return res.json()
 }
 
+export async function fetchBulkCourseAlignments(
+  params: {
+    roleId: number
+    districtId?: number | null
+    topN?: number
+    windowMonths?: number
+  },
+  signal?: AbortSignal
+): Promise<CourseAlignmentResponse[]> {
+  const searchParams = new URLSearchParams()
+  searchParams.set("role", String(params.roleId))
+  if (params.districtId != null) {
+    searchParams.set("district", String(params.districtId))
+  }
+  if (params.topN != null) {
+    searchParams.set("topN", String(params.topN))
+  }
+  if (params.windowMonths != null) {
+    searchParams.set("windowMonths", String(params.windowMonths))
+  }
+  const query = searchParams.toString()
+  const url = `${BACKEND_URL}/api/alignment/courses${query ? `?${query}` : ""}`
+  const res = await fetch(url, { cache: "no-store", signal })
+  if (!res.ok) {
+    throw new Error(`Bulk course alignment failed with status ${res.status}`)
+  }
+  return res.json()
+}
+
 export async function fetchFlags(params?: {
   districtId?: number | null
   minOpenings?: number
@@ -467,9 +496,19 @@ export async function fetchFlags(params?: {
   return res.json()
 }
 
-export async function fetchSkillGaps(): Promise<SkillGapItem[]> {
-  const res = await fetch(`${BACKEND_URL}/api/alignment/gaps`, {
+export async function fetchSkillGaps(
+  params?: { districtId?: number | null },
+  signal?: AbortSignal
+): Promise<SkillGapItem[]> {
+  const searchParams = new URLSearchParams()
+  if (params?.districtId != null) {
+    searchParams.set("district", String(params.districtId))
+  }
+  const query = searchParams.toString()
+  const url = `${BACKEND_URL}/api/alignment/gaps${query ? `?${query}` : ""}`
+  const res = await fetch(url, {
     cache: "no-store",
+    signal,
   })
   if (!res.ok) {
     throw new Error(`Skill gaps failed with status ${res.status}`)

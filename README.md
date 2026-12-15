@@ -40,7 +40,7 @@ The backend runs on a free tier and sleeps when idle, so the first visit shows a
 - **Deterministic scoring:** All numbers come from deterministic backend code (no AI-generated numbers; student readiness is computed in the frontend from backend demand shares).
 - **Reproducible synthetic data:** Seeded generator (seed 42) produces identical table counts (40,000 postings, 81 skills, 18 roles, 40 districts, 24 courses) and an identical `demand_monthly` hash across runs.
 - **Spring Boot 4 + Flyway + JPA:** Uses PostgreSQL on Neon in production and H2 in-memory for tests and local runs.
-- **Tested with CI:** 159 backend tests and 73 frontend tests run on GitHub Actions CI.
+- **Tested with CI:** 162 backend tests and 77 frontend tests run on GitHub Actions CI.
 - **Honest limitations:** Synthetic data, demo-only login, and tuned thresholds are documented in full.
 
 **Tech stack:** Java 21 · Spring Boot 4.1.1 · Flyway · PostgreSQL (Neon) / H2 · Next.js 16.4.5 · React 19
@@ -157,7 +157,8 @@ Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `Cour
 | `GET` | `/api/courses/{id}/alignment` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score (0–100), postings in scope, covered/missing skills |
 | `GET` | `/api/courses/{id}/recommendations` | `district` | Ranked add/retire skills with shares, trends, relative growth, add scores |
 | `GET` | `/api/flags` | `district`, `minOpenings` | Oversupply ratios, obsolete flags, coverage, keySkillTrend/Count, fallingSkillCount |
-| `GET` | `/api/alignment/gaps` | None | Top 10 national skill gaps with share, coverage, growth factors |
+| `GET` | `/api/alignment/courses` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score, postings in scope, and covered/missing skills for all courses (sorted by `id`) |
+| `GET` | `/api/alignment/gaps` | `district` | Top 10 national or district-scoped skill gaps with share, coverage, growth factors |
 | `GET` | `/api/demand/summary` | None | National KPIs: postings, skills, roles, districts, courses, latest month |
 | `GET` | `/api/demand/skills` | `role`, `district`, `from`, `to`, `limit` | Ranked skills with counts, shares, and validation counts/confidence |
 | `GET` | `/api/demand/skills/{id}/trend` | `role`, `district`, `from`, `to` | Monthly posting count and share trend points |
@@ -194,8 +195,8 @@ cd frontend; npm install; npm run dev
 ## Testing
 
 ```powershell
-cd backend; .\mvnw.cmd test   # 159 tests passing, 0 failures, 0 errors
-cd frontend; npm test         # 73 Vitest tests passing across 8 test files
+cd backend; .\mvnw.cmd test   # 162 tests passing, 0 failures, 0 errors
+cd frontend; npm test         # 77 Vitest tests passing across 9 test files
 ```
 - **Coverage:** REST controller parsing/400/404 handling; seeded RNG reproducibility and catalog integrity; 14-table seeding, identity sequence sync, and validation retention.
 
@@ -218,7 +219,6 @@ Frontend runs on Vercel (`https://skillpath-v.vercel.app`); backend runs on Rend
 - **Tuned Thresholds:** Thresholds (40% obsolete coverage, 10% retire decline / 40% share, plan ratios, 25 seats/trainer) are tuned defaults, not empirically validated; in seeded data, Course 2 ("Data Science & Machine Learning") omits Machine Learning and Artificial Intelligence.
 - **Course Coverage Ignores Proficiency:** Evaluates binary skill presence and ignores `taught_level`.
 - **Client-Side Student Readiness & Ephemeral State:** Readiness % is computed in React from backend skill shares; ticks/profiles persist only in `localStorage` or URL params.
-- **Parallel Alignment Requests:** Frontend issues up to 24 parallel `/api/courses/{id}/alignment` calls because no bulk alignment endpoint exists.
 - **Local H2 vs. Neon PostgreSQL:** Local runs/tests use in-memory H2 (resets on stop, including validations); live runs on Neon PostgreSQL (persists across restarts; Flyway, 14 table counts, `demand_monthly` hash, and 23 GET endpoints verified identical on Neon dev, while automated tests run on H2 only).
 - **Free-Tier Cold Start:** Render sleeps when idle, causing an ~80–100 s wake delay on first visit.
 - **Map:** Simplified state outlines, no district boundary polygons (no clean open source covers all post-2014 districts), and approximate district centres (not city centres); for illustration only.
@@ -236,6 +236,5 @@ SkillPath source code is released under the [MIT License](LICENSE). The map data
 
 ## Roadmap
 
-- A bulk alignment endpoint to replace the 18 to 24 parallel course calls on the student pages and the Skill Gap Explorer.
 - A non-blocking flags warm-up to shorten the cold-start wake time of the free backend.
 - Gemini-powered plain-text explanations for v2 scores and reports.
