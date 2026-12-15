@@ -1,6 +1,8 @@
 package com.skillpath.backend.service;
 
 import com.skillpath.backend.dto.SkillGapResponse;
+import com.skillpath.backend.exception.ResourceNotFoundException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -19,10 +21,34 @@ public class AlignmentService {
     }
 
     public List<SkillGapResponse> getTopSkillGaps(int limit) {
-        List<String> distinctMonths = jdbcTemplate.queryForList(
-            "SELECT DISTINCT \"month\" FROM demand_monthly ORDER BY \"month\" DESC",
-            String.class
-        );
+        return getTopSkillGaps(limit, null);
+    }
+
+    public List<SkillGapResponse> getTopSkillGaps(int limit, Long districtId) {
+        if (districtId != null) {
+            Integer count = jdbcTemplate.queryForObject(
+                "SELECT COUNT(*) FROM district WHERE id = ?",
+                Integer.class,
+                districtId
+            );
+            if (count == null || count == 0) {
+                throw new ResourceNotFoundException("District not found: " + districtId);
+            }
+        }
+
+        List<String> distinctMonths;
+        if (districtId != null) {
+            distinctMonths = jdbcTemplate.queryForList(
+                "SELECT DISTINCT \"month\" FROM demand_monthly WHERE district_id = ? ORDER BY \"month\" DESC",
+                String.class,
+                districtId
+            );
+        } else {
+            distinctMonths = jdbcTemplate.queryForList(
+                "SELECT DISTINCT \"month\" FROM demand_monthly ORDER BY \"month\" DESC",
+                String.class
+            );
+        }
 
         if (distinctMonths.isEmpty()) {
             return Collections.emptyList();
@@ -34,28 +60,45 @@ public class AlignmentService {
             : Collections.emptyList();
 
         String latestPlaceholders = String.join(",", Collections.nCopies(latestMonths.size(), "?"));
+        String districtFilter = (districtId != null) ? "district_id = ? AND " : "";
+
+        List<Object> latestParams = new ArrayList<>();
+        if (districtId != null) {
+            latestParams.add(districtId);
+        }
+        latestParams.addAll(latestMonths);
+
         String sqlTotalLatest = "SELECT COALESCE(SUM(postings_total), 0) FROM (" +
-            "SELECT DISTINCT district_id, role_id, \"month\", postings_total FROM demand_monthly WHERE \"month\" IN (" + latestPlaceholders + ")" +
+            "SELECT DISTINCT district_id, role_id, \"month\", postings_total FROM demand_monthly WHERE " +
+            districtFilter + "\"month\" IN (" + latestPlaceholders + ")" +
             ") t";
         Long totalPostingsLatest = jdbcTemplate.queryForObject(
             sqlTotalLatest,
             Long.class,
-            latestMonths.toArray()
+            latestParams.toArray()
         );
 
-        String sqlLatestDemand = "SELECT skill_id, SUM(postings_with_skill) AS demand FROM demand_monthly WHERE \"month\" IN (" + latestPlaceholders + ") GROUP BY skill_id";
+        String sqlLatestDemand = "SELECT skill_id, SUM(postings_with_skill) AS demand FROM demand_monthly WHERE " +
+            districtFilter + "\"month\" IN (" + latestPlaceholders + ") GROUP BY skill_id";
         Map<Long, Long> latestDemandMap = new LinkedHashMap<>();
         jdbcTemplate.query(sqlLatestDemand, rs -> {
             latestDemandMap.put(rs.getLong("skill_id"), rs.getLong("demand"));
-        }, latestMonths.toArray());
+        }, latestParams.toArray());
 
         Map<Long, Long> prevDemandMap = new LinkedHashMap<>();
         if (!prevMonths.isEmpty()) {
             String prevPlaceholders = String.join(",", Collections.nCopies(prevMonths.size(), "?"));
-            String sqlPrevDemand = "SELECT skill_id, SUM(postings_with_skill) AS demand FROM demand_monthly WHERE \"month\" IN (" + prevPlaceholders + ") GROUP BY skill_id";
+            List<Object> prevParams = new ArrayList<>();
+            if (districtId != null) {
+                prevParams.add(districtId);
+            }
+            prevParams.addAll(prevMonths);
+
+            String sqlPrevDemand = "SELECT skill_id, SUM(postings_with_skill) AS demand FROM demand_monthly WHERE " +
+                districtFilter + "\"month\" IN (" + prevPlaceholders + ") GROUP BY skill_id";
             jdbcTemplate.query(sqlPrevDemand, rs -> {
                 prevDemandMap.put(rs.getLong("skill_id"), rs.getLong("demand"));
-            }, prevMonths.toArray());
+            }, prevParams.toArray());
         }
 
         Long totalCourses = jdbcTemplate.queryForObject("SELECT COUNT(*) FROM course", Long.class);

@@ -34,7 +34,7 @@ import {
 import {
   fetchRoles,
   fetchCourses,
-  fetchCourseAlignment,
+  fetchBulkCourseAlignments,
   fetchTopSkills,
   fetchDemandTrends,
   isLowSample,
@@ -281,10 +281,10 @@ export default function CareerNavigatorPage() {
   }, [loadSkillsAndTrends])
 
   // ---------------------------------------------------------------------------
-  // 7. Fetch Course Alignments for Selected Role (Parallel, non-blocking to Hero)
+  // 7. Fetch Course Alignments for Selected Role (Bulk, non-blocking to Hero)
   // ---------------------------------------------------------------------------
   const loadAlignmentsForRole = useCallback(async () => {
-    if (!selectedRoleId || courses.length === 0) return
+    if (!selectedRoleId) return
 
     activeAlignmentRoleRef.current = selectedRoleId
 
@@ -299,14 +299,11 @@ export default function CareerNavigatorPage() {
     setAlignmentsError(null)
 
     const roleIdNum = Number(selectedRoleId)
+    const controller = new AbortController()
     try {
-      // Parallel alignment calls across all courses; a bulk endpoint would be better later.
-      const results = await Promise.all(
-        courses.map((c) =>
-          fetchCourseAlignment(c.id, {
-            roleId: roleIdNum,
-          })
-        )
+      const results = await fetchBulkCourseAlignments(
+        { roleId: roleIdNum },
+        controller.signal
       )
 
       if (activeAlignmentRoleRef.current !== selectedRoleId) {
@@ -324,7 +321,7 @@ export default function CareerNavigatorPage() {
         setAlignmentsLoading(false)
       }
     }
-  }, [selectedRoleId, courses, alignmentCache])
+  }, [selectedRoleId, alignmentCache])
 
   useEffect(() => {
     loadAlignmentsForRole()

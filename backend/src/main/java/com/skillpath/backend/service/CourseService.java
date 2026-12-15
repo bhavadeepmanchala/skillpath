@@ -8,8 +8,10 @@ import com.skillpath.backend.exception.ResourceNotFoundException;
 import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.dao.EmptyResultDataAccessException;
@@ -53,6 +55,27 @@ public class CourseService {
         ));
     }
 
+    private static final Comparator<SkillShareItem> SHARE_COMPARATOR = Comparator
+        .comparingDouble(SkillShareItem::demandShare)
+        .reversed()
+        .thenComparing(SkillShareItem::name);
+
+    private record AlignmentScopeParams(
+        Long roleId,
+        String roleName,
+        Long districtId,
+        int effectiveWindow,
+        int effectiveTopN
+    ) {}
+
+    private record RoleDemandScope(
+        long postingsInScope,
+        List<SkillShareItem> topSkills,
+        double sumTopDemandShare
+    ) {}
+
+    private record CourseSummary(long id, String name) {}
+
     /**
      * Computes course alignment against a target role in a given district scope (or national if null).
      *
@@ -83,7 +106,89 @@ public class CourseService {
             throw new ResourceNotFoundException("Course not found: " + courseId);
         }
 
-        // 2. Validate role
+        AlignmentScopeParams scope = validateRoleAndScope(roleId, districtId, overrideTopN, overrideWindowMonths);
+
+        // 4. Role linked to course
+        Integer roleLinkCount = jdbcTemplate.queryForObject(
+            "SELECT COUNT(*) FROM course_role WHERE course_id = ? AND role_id = ?",
+            Integer.class,
+            courseId,
+            roleId
+        );
+        boolean roleLinkedToCourse = (roleLinkCount != null && roleLinkCount > 0);
+
+        // 5. Skills taught by course (taught_level ignored for now per known limitation)
+        List<Long> taughtSkillIdsList = jdbcTemplate.queryForList(
+            "SELECT skill_id FROM course_skill WHERE course_id = ?",
+            Long.class,
+            courseId
+        );
+        Set<Long> courseSkillIds = new HashSet<>(taughtSkillIdsList);
+
+        RoleDemandScope demandScope = loadRoleDemandScope(scope);
+        return buildCourseAlignmentResponse(courseId, courseName, scope, roleLinkedToCourse, demandScope, courseSkillIds);
+    }
+
+    /**
+     * Computes course alignment for every course in the catalog (sorted by course id)
+     * against a target role in a given district scope (or national if null).
+     */
+    public List<CourseAlignmentResponse> getAllCourseAlignments(
+        Long roleId,
+        Long districtId,
+        Integer overrideTopN,
+        Integer overrideWindowMonths
+    ) {
+        AlignmentScopeParams scope = validateRoleAndScope(roleId, districtId, overrideTopN, overrideWindowMonths);
+
+        List<CourseSummary> courses = jdbcTemplate.query(
+            "SELECT id, name FROM course ORDER BY id ASC",
+            (rs, rowNum) -> new CourseSummary(rs.getLong("id"), rs.getString("name"))
+        );
+
+        Set<Long> linkedCourseIds = new HashSet<>(
+            jdbcTemplate.queryForList(
+                "SELECT course_id FROM course_role WHERE role_id = ?",
+                Long.class,
+                scope.roleId()
+            )
+        );
+
+        Map<Long, Set<Long>> courseSkillsMap = new HashMap<>();
+        jdbcTemplate.query(
+            "SELECT course_id, skill_id FROM course_skill",
+            rs -> {
+                long cId = rs.getLong("course_id");
+                long sId = rs.getLong("skill_id");
+                courseSkillsMap.computeIfAbsent(cId, k -> new HashSet<>()).add(sId);
+            }
+        );
+
+        RoleDemandScope demandScope = loadRoleDemandScope(scope);
+
+        return courses.stream()
+            .map(c -> buildCourseAlignmentResponse(
+                c.id(),
+                c.name(),
+                scope,
+                linkedCourseIds.contains(c.id()),
+                demandScope,
+                courseSkillsMap.getOrDefault(c.id(), Set.of())
+            ))
+            .toList();
+    }
+
+    private AlignmentScopeParams validateRoleAndScope(
+        Long roleId,
+        Long districtId,
+        Integer overrideTopN,
+        Integer overrideWindowMonths
+    ) {
+        if (roleId == null) {
+            throw new BadRequestException("role parameter is required");
+        }
+
+        // Validate role
         String roleName;
         try {
             roleName = jdbcTemplate.queryForObject(
@@ -95,7 +200,7 @@ public class CourseService {
             throw new ResourceNotFoundException("Role not found: " + roleId);
         }
 
-        // 3. Validate district (optional)
+        // Validate district (optional)
         if (districtId != null) {
             Integer count = jdbcTemplate.queryForObject(
                 "SELECT COUNT(*) FROM district WHERE id = ?",
@@ -117,52 +222,34 @@ public class CourseService {
             throw new BadRequestException("topN must be at least 1");
         }
 
-        // 4. Role linked to course
-        Integer roleLinkCount = jdbcTemplate.queryForObject(
-            "SELECT COUNT(*) FROM course_role WHERE course_id = ? AND role_id = ?",
-            Integer.class,
-            courseId,
-            roleId
-        );
-        boolean roleLinkedToCourse = (roleLinkCount != null && roleLinkCount > 0);
+        return new AlignmentScopeParams(roleId, roleName, districtId, effectiveWindow, effectiveTopN);
+    }
 
-        // 5. Skills taught by course (taught_level ignored for now per known limitation)
-        List<Long> taughtSkillIdsList = jdbcTemplate.queryForList(
-            "SELECT skill_id FROM course_skill WHERE course_id = ?",
-            Long.class,
-            courseId
-        );
-        Set<Long> courseSkillIds = new HashSet<>(taughtSkillIdsList);
-
-        // 6. Find window bounds ending at latest month present in demand_monthly
+    private RoleDemandScope loadRoleDemandScope(AlignmentScopeParams scope) {
         String latestMonth = jdbcTemplate.queryForObject(
             "SELECT MAX(\"month\") FROM demand_monthly",
             String.class
         );
 
         if (latestMonth == null) {
-            return new CourseAlignmentResponse(
-                courseId, courseName, roleId, roleName, districtId,
-                effectiveWindow, effectiveTopN, 0L, roleLinkedToCourse,
-                0.0, List.of(), List.of()
-            );
+            return new RoleDemandScope(0L, List.of(), 0.0);
         }
 
         YearMonth latest = YearMonth.parse(latestMonth);
-        YearMonth start = latest.minusMonths(effectiveWindow - 1);
+        YearMonth start = latest.minusMonths(scope.effectiveWindow() - 1);
         String fromMonth = start.toString();
         String toMonth = latest.toString();
 
-        // 7. Calculate total postings of role in scope (Rule 5: MAX(postings_total) grouped by cell, then sum)
+        // Calculate total postings of role in scope (Rule 5: MAX(postings_total) grouped by cell, then sum)
         String totalPostingsSql;
         List<Object> totalParams = new ArrayList<>();
-        if (districtId != null) {
+        if (scope.districtId() != null) {
             totalPostingsSql = "SELECT COALESCE(SUM(grp_total), 0) FROM (" +
                 "SELECT MAX(postings_total) AS grp_total FROM demand_monthly " +
                 "WHERE role_id = ? AND district_id = ? AND \"month\" >= ? AND \"month\" <= ? " +
                 "GROUP BY district_id, role_id, \"month\") t";
-            totalParams.add(roleId);
-            totalParams.add(districtId);
+            totalParams.add(scope.roleId());
+            totalParams.add(scope.districtId());
             totalParams.add(fromMonth);
             totalParams.add(toMonth);
         } else {
@@ -170,7 +257,7 @@ public class CourseService {
                 "SELECT MAX(postings_total) AS grp_total FROM demand_monthly " +
                 "WHERE role_id = ? AND \"month\" >= ? AND \"month\" <= ? " +
                 "GROUP BY district_id, role_id, \"month\") t";
-            totalParams.add(roleId);
+            totalParams.add(scope.roleId());
             totalParams.add(fromMonth);
             totalParams.add(toMonth);
         }
@@ -183,25 +270,20 @@ public class CourseService {
         long postingsInScope = (postingsInScopeObj != null) ? postingsInScopeObj : 0L;
 
         if (postingsInScope <= 0L) {
-            // Documented edge case: If postingsInScope is 0: coverageScore 0.0 and empty lists
-            return new CourseAlignmentResponse(
-                courseId, courseName, roleId, roleName, districtId,
-                effectiveWindow, effectiveTopN, 0L, roleLinkedToCourse,
-                0.0, List.of(), List.of()
-            );
+            return new RoleDemandScope(0L, List.of(), 0.0);
         }
 
-        // 8. Skill postings in scope
+        // Skill postings in scope
         String skillSql;
         List<Object> skillParams = new ArrayList<>();
-        if (districtId != null) {
+        if (scope.districtId() != null) {
             skillSql = "SELECT dm.skill_id, s.name, SUM(dm.postings_with_skill) AS postings_with_skill " +
                 "FROM demand_monthly dm " +
                 "JOIN skill s ON s.id = dm.skill_id " +
                 "WHERE dm.role_id = ? AND dm.district_id = ? AND dm.\"month\" >= ? AND dm.\"month\" <= ? " +
                 "GROUP BY dm.skill_id, s.name";
-            skillParams.add(roleId);
-            skillParams.add(districtId);
+            skillParams.add(scope.roleId());
+            skillParams.add(scope.districtId());
             skillParams.add(fromMonth);
             skillParams.add(toMonth);
         } else {
@@ -210,7 +292,7 @@ public class CourseService {
                 "JOIN skill s ON s.id = dm.skill_id " +
                 "WHERE dm.role_id = ? AND dm.\"month\" >= ? AND dm.\"month\" <= ? " +
                 "GROUP BY dm.skill_id, s.name";
-            skillParams.add(roleId);
+            skillParams.add(scope.roleId());
             skillParams.add(fromMonth);
             skillParams.add(toMonth);
         }
@@ -228,23 +310,41 @@ public class CourseService {
         );
 
         // Sort all role skills by demandShare desc, tie break by name asc
-        Comparator<SkillShareItem> shareComparator = Comparator
-            .comparingDouble(SkillShareItem::demandShare)
-            .reversed()
-            .thenComparing(SkillShareItem::name);
-
         List<SkillShareItem> sortedRoleSkills = new ArrayList<>(roleSkills);
-        sortedRoleSkills.sort(shareComparator);
+        sortedRoleSkills.sort(SHARE_COMPARATOR);
 
         // Top-N skills of the role
         List<SkillShareItem> topSkills = sortedRoleSkills.stream()
-            .limit(effectiveTopN)
+            .limit(scope.effectiveTopN())
             .toList();
+
+        double sumTopDemandShare = topSkills.stream()
+            .mapToDouble(SkillShareItem::demandShare)
+            .sum();
+
+        return new RoleDemandScope(postingsInScope, topSkills, sumTopDemandShare);
+    }
+
+    private CourseAlignmentResponse buildCourseAlignmentResponse(
+        long courseId,
+        String courseName,
+        AlignmentScopeParams scope,
+        boolean roleLinkedToCourse,
+        RoleDemandScope demandScope,
+        Set<Long> courseSkillIds
+    ) {
+        if (demandScope.postingsInScope() <= 0L) {
+            return new CourseAlignmentResponse(
+                courseId, courseName, scope.roleId(), scope.roleName(), scope.districtId(),
+                scope.effectiveWindow(), scope.effectiveTopN(), 0L, roleLinkedToCourse,
+                0.0, List.of(), List.of()
+            );
+        }
 
         List<SkillShareItem> coveredSkills = new ArrayList<>();
         List<SkillShareItem> missingSkills = new ArrayList<>();
 
-        for (SkillShareItem item : topSkills) {
+        for (SkillShareItem item : demandScope.topSkills()) {
             if (courseSkillIds.contains(item.skillId())) {
                 coveredSkills.add(item);
             } else {
@@ -252,30 +352,26 @@ public class CourseService {
             }
         }
 
-        coveredSkills.sort(shareComparator);
-        missingSkills.sort(shareComparator);
-
-        double sumTopDemandShare = topSkills.stream()
-            .mapToDouble(SkillShareItem::demandShare)
-            .sum();
+        coveredSkills.sort(SHARE_COMPARATOR);
+        missingSkills.sort(SHARE_COMPARATOR);
 
         double sumCoveredDemandShare = coveredSkills.stream()
             .mapToDouble(SkillShareItem::demandShare)
             .sum();
 
-        double coverageScore = (sumTopDemandShare > 0.0)
-            ? (sumCoveredDemandShare / sumTopDemandShare) * 100.0
+        double coverageScore = (demandScope.sumTopDemandShare() > 0.0)
+            ? (sumCoveredDemandShare / demandScope.sumTopDemandShare()) * 100.0
             : 0.0;
 
         return new CourseAlignmentResponse(
             courseId,
             courseName,
-            roleId,
-            roleName,
-            districtId,
-            effectiveWindow,
-            effectiveTopN,
-            postingsInScope,
+            scope.roleId(),
+            scope.roleName(),
+            scope.districtId(),
+            scope.effectiveWindow(),
+            scope.effectiveTopN(),
+            demandScope.postingsInScope(),
             roleLinkedToCourse,
             coverageScore,
             coveredSkills,

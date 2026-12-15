@@ -21,7 +21,7 @@ import {
 import {
   fetchRoles,
   fetchCourses,
-  fetchCourseAlignment,
+  fetchBulkCourseAlignments,
   fetchFlags,
   fetchDistricts,
   fetchSkillGaps,
@@ -189,7 +189,7 @@ export default function WorkforceSkillGapsPage() {
   // 2. Fetch Course Alignments (Section 1)
   // ---------------------------------------------------------------------------
   const loadAlignments = useCallback(async () => {
-    if (!selectedRoleId || courses.length === 0) return
+    if (!selectedRoleId) return
 
     const cacheKey = `${selectedRoleId}_${selectedDistrictId || "national"}`
     activeAlignmentRequestKey.current = cacheKey
@@ -204,19 +204,19 @@ export default function WorkforceSkillGapsPage() {
     setAlignmentsLoading(true)
     setAlignmentsError(null)
 
+    const controller = new AbortController()
     try {
       const roleIdNum = Number(selectedRoleId)
       const districtIdNum = selectedDistrictId
         ? Number(selectedDistrictId)
         : null
 
-      const results = await Promise.all(
-        courses.map((course) =>
-          fetchCourseAlignment(course.id, {
-            roleId: roleIdNum,
-            districtId: districtIdNum,
-          })
-        )
+      const results = await fetchBulkCourseAlignments(
+        {
+          roleId: roleIdNum,
+          districtId: districtIdNum,
+        },
+        controller.signal
       )
 
       if (activeAlignmentRequestKey.current !== cacheKey) {
@@ -236,13 +236,13 @@ export default function WorkforceSkillGapsPage() {
         setAlignmentsLoading(false)
       }
     }
-  }, [selectedRoleId, selectedDistrictId, courses, alignmentCache])
+  }, [selectedRoleId, selectedDistrictId, alignmentCache])
 
   useEffect(() => {
-    if (selectedRoleId && courses.length > 0) {
+    if (selectedRoleId) {
       loadAlignments()
     }
-  }, [selectedRoleId, selectedDistrictId, courses, loadAlignments])
+  }, [selectedRoleId, selectedDistrictId, loadAlignments])
 
   // ---------------------------------------------------------------------------
   // 3. Fetch Oversupply Flags (Section 2)
