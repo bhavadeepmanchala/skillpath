@@ -195,9 +195,11 @@ cd frontend; npm install; npm run dev
 ## Testing
 
 ```powershell
-cd backend; .\mvnw.cmd test   # 162 tests passing, 0 failures, 0 errors
-cd frontend; npm test         # 77 Vitest tests passing across 9 test files
+cd backend; .\mvnw.cmd test         # 162 tests passing, 0 failures, 0 errors (default; runs in CI)
+cd backend; .\mvnw.cmd test -Pfast   # 146 fast tests (excludes @Tag("slow"))
+cd frontend; npm test               # 77 Vitest tests passing across 9 test files
 ```
+- The full backend suite (`.\mvnw.cmd test`) is the default and runs in CI. `-Pfast` skips `AlignmentControllerTest` and the other full-seed `@Tag("slow")` tests, so the full suite must be run before every push.
 - **Coverage:** REST controller parsing/400/404 handling; seeded RNG reproducibility and catalog integrity; 14-table seeding, identity sequence sync, and validation retention.
 
 ## Deployment

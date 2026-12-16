@@ -115,4 +115,13 @@
 		</plugins>
 	</build>
 
+	<profiles>
+		<profile>
+			<id>fast</id>
+			<properties>
+				<excludedGroups>slow</excludedGroups>
+			</properties>
+		</profile>
+	</profiles>
+
 </project>
