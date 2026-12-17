@@ -74,3 +74,138 @@ jobs:
         env:
           NEXT_PUBLIC_BACKEND_URL: http://localhost:8080
 
+  postgres-smoke:
+    name: Postgres Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: skillpath
+          POSTGRES_USER: skillpath
+          POSTGRES_PASSWORD: smoke_test_password
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+          cache: 'maven'
+          cache-dependency-path: 'backend/pom.xml'
+
+      - name: Make Maven wrapper executable
+        run: chmod +x mvnw
+        working-directory: backend
+
+      - name: Package backend jar (skip tests)
+        run: ./mvnw package -DskipTests
+        working-directory: backend
+
+      - name: Run Postgres seed, API, and restart smoke checks
+        working-directory: backend
+        env:
+          SPRING_PROFILES_ACTIVE: seed,postgres
+          SPRING_DATASOURCE_URL: jdbc:postgresql://localhost:5432/skillpath
+          SPRING_DATASOURCE_USERNAME: skillpath
+          SPRING_DATASOURCE_PASSWORD: smoke_test_password
+          PGPASSWORD: smoke_test_password
+        run: |
+          set -euo pipefail
+
+          APP_PID=""
+          cleanup() {
+            if [ -n "${APP_PID}" ] && kill -0 "${APP_PID}" 2>/dev/null; then
+              kill "${APP_PID}" 2>/dev/null || true
+              wait "${APP_PID}" 2>/dev/null || true
+            fi
+          }
+          trap cleanup EXIT
+
+          wait_for_ready() {
+            local pid="$1"
+            for i in $(seq 1 300); do
+              if ! kill -0 "$pid" 2>/dev/null; then
+                echo "Backend process exited unexpectedly"
+                return 1
+              fi
+              if curl -fsS http://localhost:8080/api/ready 2>/dev/null | python3 -c 'import sys, json; d = json.load(sys.stdin); sys.exit(0 if d.get("ready") is True else 1)'; then
+                return 0
+              fi
+              sleep 2
+            done
+            echo "Timed out waiting for /api/ready ready=true"
+            return 1
+          }
+
+          # 1st boot: Flyway + seed on empty Postgres
+          java -jar target/*.jar > /tmp/app1.log 2>&1 &
+          APP_PID=$!
+          wait_for_ready "$APP_PID"
+
+          # Verify Flyway history and seeded row counts via psql
+          FAILED_MIGRATIONS=$(psql -h localhost -U skillpath -d skillpath -tAc "SELECT COUNT(*) FROM flyway_schema_history WHERE success = false;")
+          APPLIED_MIGRATIONS=$(psql -h localhost -U skillpath -d skillpath -tAc "SELECT COUNT(*) FROM flyway_schema_history WHERE success = true;")
+          JOB_POSTINGS=$(psql -h localhost -U skillpath -d skillpath -tAc "SELECT COUNT(*) FROM job_posting;")
+          DEMAND_MONTHLY=$(psql -h localhost -U skillpath -d skillpath -tAc "SELECT COUNT(*) FROM demand_monthly;")
+          test "$FAILED_MIGRATIONS" -eq 0
+          test "$APPLIED_MIGRATIONS" -ge 1
+          test "$JOB_POSTINGS" -eq 40000
+          test "$DEMAND_MONTHLY" -eq 128205
+
+          # Verify GET /api/flags
+          curl -fsS http://localhost:8080/api/flags | python3 -c '
+          import sys, json
+          d = json.load(sys.stdin)
+          items = d.get("items") or []
+          assert len(items) > 0, f"Expected non-empty items, got {len(items)}"
+          oversupplied = sum(1 for x in items if x.get("oversupplied") is True)
+          assert oversupplied == 2, f"Expected 2 oversupplied items, got {oversupplied}"
+          '
+
+          # Verify POST /api/validations (201) and GET /api/validations (confirmedCount == 1)
+          STATUS=$(curl -sS -o /tmp/post_val.json -w "%{http_code}" -X POST http://localhost:8080/api/validations \
+            -H "Content-Type: application/json" \
+            -d '{"roleId":1,"skillId":1,"status":"CONFIRMED","note":"postgres-smoke"}')
+          test "$STATUS" -eq 201
+          curl -fsS "http://localhost:8080/api/validations?role=1&skill=1" | python3 -c '
+          import sys, json
+          items = json.load(sys.stdin)
+          assert len(items) == 1, f"Expected 1 validation summary item, got {len(items)}"
+          assert items[0].get("confirmedCount") == 1, f"Expected confirmedCount=1, got {items[0]}"
+          '
+
+          # Stop app and restart on the same Postgres database
+          kill "$APP_PID"
+          wait "$APP_PID" || true
+          APP_PID=""
+
+          java -jar target/*.jar > /tmp/app2.log 2>&1 &
+          APP_PID=$!
+          wait_for_ready "$APP_PID"
+
+          grep -q "skipping synthetic data seeding" /tmp/app2.log
+          JOB_POSTINGS_AFTER=$(psql -h localhost -U skillpath -d skillpath -tAc "SELECT COUNT(*) FROM job_posting;")
+          test "$JOB_POSTINGS_AFTER" -eq 40000
+          curl -fsS "http://localhost:8080/api/validations?role=1&skill=1" | python3 -c '
+          import sys, json
+          items = json.load(sys.stdin)
+          assert len(items) == 1 and items[0].get("confirmedCount") == 1, f"Validation not persisted: {items}"
+          '
+
+      - name: Print app logs on failure
+        if: failure()
+        run: |
+          if [ -f /tmp/app1.log ]; then echo "=== app1.log ==="; cat /tmp/app1.log; fi
+          if [ -f /tmp/app2.log ]; then echo "=== app2.log ==="; cat /tmp/app2.log; fi
+
