@@ -40,7 +40,7 @@ The backend runs on a free tier and sleeps when idle, so the first visit shows a
 - **Deterministic scoring:** All numbers come from deterministic backend code (no AI-generated numbers; student readiness is computed in the frontend from backend demand shares).
 - **Reproducible synthetic data:** Seeded generator (seed 42) produces identical table counts (40,000 postings, 81 skills, 18 roles, 40 districts, 24 courses) and an identical `demand_monthly` hash across runs.
 - **Spring Boot 4 + Flyway + JPA:** Uses PostgreSQL on Neon in production and H2 in-memory for tests and local runs.
-- **Tested with CI:** 162 backend tests and 77 frontend tests run on GitHub Actions CI.
+- **Tested with CI:** 167 backend tests and 77 frontend tests run on GitHub Actions CI.
 - **Honest limitations:** Synthetic data, demo-only login, and tuned thresholds are documented in full.
 
 **Tech stack:** Java 21 · Spring Boot 4.1.1 · Flyway · PostgreSQL (Neon) / H2 · Next.js 16.4.5 · React 19
@@ -195,8 +195,8 @@ cd frontend; npm install; npm run dev
 ## Testing
 
 ```powershell
-cd backend; .\mvnw.cmd test         # 162 tests passing, 0 failures, 0 errors (default; runs in CI)
-cd backend; .\mvnw.cmd test -Pfast   # 146 fast tests (excludes @Tag("slow"))
+cd backend; .\mvnw.cmd test         # 167 tests passing, 0 failures, 0 errors (default; runs in CI)
+cd backend; .\mvnw.cmd test -Pfast   # 151 fast tests (excludes @Tag("slow"))
 cd frontend; npm test               # 77 Vitest tests passing across 9 test files
 ```
 - The full backend suite (`.\mvnw.cmd test`) is the default and runs in CI. `-Pfast` skips `AlignmentControllerTest` and the other full-seed `@Tag("slow")` tests, so the full suite must be run before every push.
@@ -213,6 +213,7 @@ Frontend runs on Vercel (`https://skillpath-v.vercel.app`); backend runs on Rend
 | `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Backend (Neon live) | PostgreSQL JDBC URL (`jdbc:postgresql://<neon-host>/neondb?sslmode=require`) and credentials |
 | `SPRING_PROFILES_ACTIVE` | Backend | Set to `seed,postgres` on live; seeding skips when key tables are already populated |
 | `GEMINI_API_KEY` | Backend | API key for legacy v1 `/api/analyze` fallback |
+| `CORS_ALLOWED_ORIGINS` | Backend | Comma-separated allowed CORS origins for `/api/**` (defaults to `http://localhost:3000,http://127.0.0.1:3000`; `*` and empty values fail startup) |
 | `NEXT_PUBLIC_BACKEND_URL` | Frontend | Backend API URL (defaults to `http://127.0.0.1:8080` when unset) |
 
 ## Limitations
