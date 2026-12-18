@@ -38,6 +38,7 @@ public class CorsConfig implements WebMvcConfigurer {
         registry.addMapping("/api/**")
             .allowedOrigins(allowedOrigins)
             .allowedMethods("GET", "HEAD", "POST", "OPTIONS")
+            .allowedHeaders("Content-Type", "X-Employer-Key")
             .allowCredentials(false);
     }
 }

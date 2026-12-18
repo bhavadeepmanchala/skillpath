@@ -6,8 +6,10 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.notNullValue;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -15,24 +17,31 @@ import com.skillpath.backend.repository.EmployerValidationRepository;
 import com.skillpath.backend.repository.RoleRepository;
 import com.skillpath.backend.repository.SkillRepository;
 import com.skillpath.backend.service.DemandService;
+import com.skillpath.backend.service.ValidationAccessService;
 import com.skillpath.backend.service.ValidationService;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
 @SpringBootTest
 class ValidationControllerTest {
 
     private static final double TOLERANCE = 1e-4;
+    private static final String TEST_API_KEY = "test-validation-key";
 
     @Autowired
-    private ValidationController validationController;
+    private ValidationController autowiredValidationController;
 
     @Autowired
     private DemandController demandController;
@@ -59,7 +68,14 @@ class ValidationControllerTest {
 
     @BeforeEach
     void setUp() {
-        mockMvc = MockMvcBuilders.standaloneSetup(validationController, demandController).build();
+        ValidationAccessService accessService = new ValidationAccessService(
+            TEST_API_KEY,
+            5,
+            30,
+            Clock.systemUTC()
+        );
+        ValidationController testController = new ValidationController(validationService, accessService);
+        mockMvc = MockMvcBuilders.standaloneSetup(testController, demandController).build();
         cleanTables();
         seedHandBuiltDataset();
     }
@@ -134,6 +150,7 @@ class ValidationControllerTest {
             """;
 
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json))
             .andExpect(status().isCreated())
@@ -157,6 +174,7 @@ class ValidationControllerTest {
             """;
 
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json))
             .andExpect(status().isCreated())
@@ -176,6 +194,7 @@ class ValidationControllerTest {
             """;
 
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json))
             .andExpect(status().isBadRequest())
@@ -186,6 +205,7 @@ class ValidationControllerTest {
     void testPostMissingStatusOrRoleOrSkillReturns400() throws Exception {
         // Missing status
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"roleId": 1, "skillId": 1}
@@ -194,6 +214,7 @@ class ValidationControllerTest {
 
         // Missing roleId
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"skillId": 1, "status": "CONFIRMED"}
@@ -202,6 +223,7 @@ class ValidationControllerTest {
 
         // Missing skillId
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"roleId": 1, "status": "CONFIRMED"}
@@ -222,6 +244,7 @@ class ValidationControllerTest {
             """, longNote);
 
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(json))
             .andExpect(status().isBadRequest())
@@ -239,6 +262,7 @@ class ValidationControllerTest {
             """, exact500Note);
 
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(validJson))
             .andExpect(status().isCreated());
@@ -248,6 +272,7 @@ class ValidationControllerTest {
     void testPostUnknownRoleOrSkillReturns404() throws Exception {
         // Unknown role
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"roleId": 999, "skillId": 1, "status": "CONFIRMED"}
@@ -258,6 +283,7 @@ class ValidationControllerTest {
 
         // Unknown skill
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {"roleId": 1, "skillId": 999, "status": "CONFIRMED"}
@@ -293,6 +319,7 @@ class ValidationControllerTest {
         // Progression via POST on (role 1, skill 1):
         // 1 confirm -> 0.667
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isCreated())
@@ -300,6 +327,7 @@ class ValidationControllerTest {
 
         // 2 confirm -> 3/4 = 0.75
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isCreated())
@@ -307,6 +335,7 @@ class ValidationControllerTest {
 
         // 3 confirm -> 4/5 = 0.8
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isCreated())
@@ -314,6 +343,7 @@ class ValidationControllerTest {
 
         // 3 confirm, 1 dispute -> 4/6 = 0.667
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"DISPUTED\"}"))
             .andExpect(status().isCreated())
@@ -395,23 +425,32 @@ class ValidationControllerTest {
             jdbcTemplate,
             2
         );
-        ValidationController cappedController = new ValidationController(cappedService);
+        ValidationAccessService cappedAccess = new ValidationAccessService(
+            TEST_API_KEY,
+            10,
+            30,
+            Clock.systemUTC()
+        );
+        ValidationController cappedController = new ValidationController(cappedService, cappedAccess);
         MockMvc cappedMockMvc = MockMvcBuilders.standaloneSetup(cappedController).build();
 
         // 1st POST succeeds
         cappedMockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isCreated());
 
         // 2nd POST succeeds
         cappedMockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 2, \"status\": \"DISPUTED\"}"))
             .andExpect(status().isCreated());
 
         // 3rd POST rejected with 429
         cappedMockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 3, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isTooManyRequests())
@@ -451,12 +490,14 @@ class ValidationControllerTest {
     void testDemandCountsAndSharesUnchangedAfterValidationsAdded() throws Exception {
         // Add 1 confirmation for Skill 1 (Java)
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
             .andExpect(status().isCreated());
 
         // Add 1 dispute for Skill 2 (SQL)
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("{\"roleId\": 1, \"skillId\": 2, \"status\": \"DISPUTED\"}"))
             .andExpect(status().isCreated());
@@ -492,6 +533,7 @@ class ValidationControllerTest {
     @Test
     void testNotesNotExposedInList() throws Exception {
         mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content("""
                     {
@@ -513,5 +555,110 @@ class ValidationControllerTest {
             .andExpect(jsonPath("$[0].confidence", closeTo(0.667, TOLERANCE)))
             .andExpect(jsonPath("$[0].note").doesNotExist())
             .andExpect(jsonPath("$[0].notes").doesNotExist());
+    }
+
+    @Test
+    void testPostWithoutConfiguredApiKeyReturns503AndGetStaysOpen() throws Exception {
+        MockMvc autowiredMockMvc = MockMvcBuilders.standaloneSetup(autowiredValidationController).build();
+
+        autowiredMockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, "any-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+            .andExpect(status().isServiceUnavailable())
+            .andExpect(jsonPath("$.message", containsString("VALIDATION_API_KEY")));
+
+        autowiredMockMvc.perform(get("/api/validations"))
+            .andExpect(status().isOk());
+    }
+
+    @Test
+    void testPostMissingOrWrongEmployerKeyReturns401() throws Exception {
+        mockMvc.perform(post("/api/validations")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+            .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(post("/api/validations")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, "wrong-key")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+            .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void testRateLimitCheckedBeforeKeyPerClientAndGlobalWithRetryAfter() throws Exception {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-18T12:00:00Z"), ZoneOffset.UTC);
+        // Unset key ("") to prove rate limit runs before key/503 check
+        ValidationAccessService unsetKeyLimited = new ValidationAccessService("", 5, 30, fixedClock);
+        MockMvc unsetLimitedMvc = MockMvcBuilders.standaloneSetup(
+            new ValidationController(validationService, unsetKeyLimited)
+        ).build();
+
+        for (int i = 0; i < 5; i++) {
+            unsetLimitedMvc.perform(post("/api/validations")
+                    .header("X-Forwarded-For", "203.0.113.10")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+                .andExpect(status().isServiceUnavailable());
+        }
+
+        MvcResult perClientLimitResult = unsetLimitedMvc.perform(post("/api/validations")
+                .header("X-Forwarded-For", "203.0.113.10")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+            .andExpect(status().isTooManyRequests())
+            .andExpect(header().exists(HttpHeaders.RETRY_AFTER))
+            .andReturn();
+
+        long retryAfter = Long.parseLong(perClientLimitResult.getResponse().getHeader(HttpHeaders.RETRY_AFTER));
+        assertTrue(retryAfter >= 1 && retryAfter <= 60);
+
+        // Global limit: 30 POSTs across distinct client IPs -> 31st gets 429 even from a new IP
+        ValidationAccessService globalLimited = new ValidationAccessService(TEST_API_KEY, 5, 30, fixedClock);
+        MockMvc globalLimitedMvc = MockMvcBuilders.standaloneSetup(
+            new ValidationController(validationService, globalLimited)
+        ).build();
+
+        for (int i = 0; i < 30; i++) {
+            globalLimitedMvc.perform(post("/api/validations")
+                    .header("X-Forwarded-For", "198.51.100." + i)
+                    .header(ValidationAccessService.EMPLOYER_KEY_HEADER, "wrong-key")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+                .andExpect(status().isUnauthorized());
+        }
+
+        globalLimitedMvc.perform(post("/api/validations")
+                .header("X-Forwarded-For", "198.51.100.250")
+                .header(ValidationAccessService.EMPLOYER_KEY_HEADER, TEST_API_KEY)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+            .andExpect(status().isTooManyRequests())
+            .andExpect(header().exists(HttpHeaders.RETRY_AFTER));
+    }
+
+    @Test
+    void testRateLimiterBoundsTrackedClientMemory() throws Exception {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-18T12:00:00Z"), ZoneOffset.UTC);
+        ValidationAccessService service = new ValidationAccessService(TEST_API_KEY, 5, 5000, fixedClock);
+        MockMvc boundedMvc = MockMvcBuilders.standaloneSetup(
+            new ValidationController(validationService, service)
+        ).build();
+
+        for (int i = 0; i < 1100; i++) {
+            boundedMvc.perform(post("/api/validations")
+                    .header("X-Forwarded-For", "10.0." + (i / 256) + "." + (i % 256))
+                    .header(ValidationAccessService.EMPLOYER_KEY_HEADER, "wrong-key")
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .content("{\"roleId\": 1, \"skillId\": 1, \"status\": \"CONFIRMED\"}"))
+                .andExpect(status().isUnauthorized());
+        }
+
+        // Tracked clients must stay capped at MAX_TRACKED_CLIENTS (1024)
+        assertTrue(
+            service.getTrackedClientCount() <= ValidationAccessService.MAX_TRACKED_CLIENTS,
+            "Tracked clients exceeded MAX_TRACKED_CLIENTS"
+        );
     }
 }

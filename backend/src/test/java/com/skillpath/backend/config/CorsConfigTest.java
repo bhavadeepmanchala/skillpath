@@ -50,14 +50,15 @@ class CorsConfigTest {
         mockMvc.perform(options("/api/validations")
                 .header(HttpHeaders.ORIGIN, "http://127.0.0.1:3000")
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
-                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type"))
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type, x-employer-key"))
             .andExpect(status().isOk())
-            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://127.0.0.1:3000"));
+            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN, "http://127.0.0.1:3000"))
+            .andExpect(header().string(HttpHeaders.ACCESS_CONTROL_ALLOW_HEADERS, "content-type, x-employer-key"));
 
         mockMvc.perform(options("/api/validations")
                 .header(HttpHeaders.ORIGIN, "https://evil.example.com")
                 .header(HttpHeaders.ACCESS_CONTROL_REQUEST_METHOD, "POST")
-                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type"))
+                .header(HttpHeaders.ACCESS_CONTROL_REQUEST_HEADERS, "content-type, x-employer-key"))
             .andExpect(status().isForbidden())
             .andExpect(header().doesNotExist(HttpHeaders.ACCESS_CONTROL_ALLOW_ORIGIN));
     }
