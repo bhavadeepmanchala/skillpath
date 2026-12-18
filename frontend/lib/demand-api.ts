@@ -326,6 +326,9 @@ export interface SkillShareItem {
   skillId: number
   name: string
   demandShare: number
+  taughtLevel?: string | null
+  requiredLevel?: string | null
+  levelTooLow?: boolean
 }
 
 export interface CourseAlignmentResponse {
@@ -799,12 +802,19 @@ export interface ValidationSummaryItem {
 export class ValidationApiError extends Error {
   status: number
   data?: any
+  retryAfterSeconds?: number
 
-  constructor(status: number, message: string, data?: any) {
+  constructor(
+    status: number,
+    message: string,
+    data?: any,
+    retryAfterSeconds?: number
+  ) {
     super(message)
     this.name = "ValidationApiError"
     this.status = status
     this.data = data
+    this.retryAfterSeconds = retryAfterSeconds
   }
 }
 
@@ -829,15 +839,21 @@ export async function fetchValidations(params?: {
 }
 
 export async function createValidation(
-  request: ValidationRequest
+  request: ValidationRequest,
+  apiKey?: string
 ): Promise<ValidationResponse> {
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  }
+  if (apiKey != null && apiKey.trim() !== "") {
+    headers["X-Employer-Key"] = apiKey.trim()
+  }
+
   let res: Response
   try {
     res = await fetch(`${BACKEND_URL}/api/validations`, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
+      headers,
       body: JSON.stringify(request),
     })
   } catch (err: any) {
@@ -852,7 +868,10 @@ export async function createValidation(
       if (errData?.message) msg = errData.message
       else if (errData?.error) msg = errData.error
     } catch {}
-    throw new ValidationApiError(res.status, msg, errData)
+    const retryHeader = res.headers.get("Retry-After")
+    const parsedRetry = retryHeader ? parseInt(retryHeader, 10) : NaN
+    const retryAfterSeconds = !isNaN(parsedRetry) ? parsedRetry : undefined
+    throw new ValidationApiError(res.status, msg, errData, retryAfterSeconds)
   }
 
   return res.json()

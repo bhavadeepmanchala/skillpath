@@ -1061,7 +1061,7 @@ export default function CareerNavigatorPage() {
             </div>
 
             <p className="text-xs text-muted-foreground pt-1">
-              Coverage ignores the taught level of a skill.
+              Coverage checks taught level against typical employer required level; missing levels count as met.
             </p>
           </div>
         )}
@@ -1160,10 +1160,19 @@ export default function CareerNavigatorPage() {
                   {selectedAlignment.missingSkills.map((s) => (
                     <div
                       key={s.skillId}
-                      className="p-2.5 flex items-center justify-between text-xs text-muted-foreground"
+                      className="p-2.5 flex items-center justify-between gap-2 text-xs text-muted-foreground"
                     >
-                      <span>{s.name}</span>
-                      <span className="font-mono tabular-nums">
+                      <span>
+                        {s.name}
+                        {s.levelTooLow && (
+                          <span className="ml-1.5 inline-block rounded bg-attention-subtle px-1.5 py-0.5 text-[10px] font-medium text-attention-foreground">
+                            {s.taughtLevel && s.requiredLevel
+                              ? `Taught ${s.taughtLevel} · needs ${s.requiredLevel}`
+                              : "Taught level too low"}
+                          </span>
+                        )}
+                      </span>
+                      <span className="font-mono tabular-nums shrink-0">
                         {(s.demandShare * 100).toFixed(1)}%
                       </span>
                     </div>
@@ -1173,7 +1182,7 @@ export default function CareerNavigatorPage() {
             </div>
 
             <p className="text-[11px] text-muted-foreground pt-2">
-              Coverage ignores the taught level of a skill.
+              Coverage checks taught level against typical employer required level; missing levels count as met.
             </p>
           </div>
         )}

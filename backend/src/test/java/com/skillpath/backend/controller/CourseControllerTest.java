@@ -5,10 +5,14 @@ import static org.hamcrest.Matchers.equalTo;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.is;
 import static org.hamcrest.Matchers.nullValue;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.skillpath.backend.service.CourseService;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,6 +34,9 @@ class CourseControllerTest {
     private RoleController roleController;
 
     @Autowired
+    private CourseService courseService;
+
+    @Autowired
     private JdbcTemplate jdbcTemplate;
 
     private MockMvc mockMvc;
@@ -47,6 +54,8 @@ class CourseControllerTest {
     }
 
     private void cleanTables() {
+        jdbcTemplate.execute("DELETE FROM posting_skill");
+        jdbcTemplate.execute("DELETE FROM job_posting");
         jdbcTemplate.execute("DELETE FROM demand_monthly");
         jdbcTemplate.execute("DELETE FROM course_role");
         jdbcTemplate.execute("DELETE FROM course_skill");
@@ -310,6 +319,68 @@ class CourseControllerTest {
             .andExpect(jsonPath("$[1].durationWeeks", is(8)))
             .andExpect(jsonPath("$[1].skillCount", is(1)))
             .andExpect(jsonPath("$[1].linkedRoleCount", is(1)));
+    }
+
+    @Test
+    void testTaughtLevelVsTypicalRequiredLevelTieBreakAndMissingLevels() throws Exception {
+        // Course 10 teaches all 4 skills in District 1 for Role 1:
+        //   Skill 1 (Kubernetes): taught=Intermediate, required=2*Intermediate + 1*Basic -> Intermediate -> MET
+        //   Skill 2 (Terraform):  taught=Basic,        required=2*Intermediate + 1*Basic -> Intermediate -> TOO LOW (missing, levelTooLow=true)
+        //   Skill 3 (AWS):        taught=Basic,        required=2*Basic + 2*Intermediate (tie -> Basic); 2026-06 Advanced ignored -> MET
+        //   Skill 4 (Python):     taught=Basic,        required=no posting_skill rows -> missing counts as MET
+        // Shares in D1: S1=0.40, S2=0.30, S3=0.20, S4=0.10. Sum=1.00.
+        // Covered = S1(0.40) + S3(0.20) + S4(0.10) = 0.70 -> coverageScore = 70.0.
+        jdbcTemplate.execute("INSERT INTO course (id, name, duration_weeks, sector) VALUES (10, 'Level Check Course', 10, 'IT')");
+        jdbcTemplate.execute("INSERT INTO course_role (course_id, role_id) VALUES (10, 1)");
+        jdbcTemplate.execute("INSERT INTO course_skill (course_id, skill_id, taught_level) VALUES (10, 1, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO course_skill (course_id, skill_id, taught_level) VALUES (10, 2, 'Basic')");
+        jdbcTemplate.execute("INSERT INTO course_skill (course_id, skill_id, taught_level) VALUES (10, 3, 'Basic')");
+        jdbcTemplate.execute("INSERT INTO course_skill (course_id, skill_id, taught_level) VALUES (10, 4, 'Basic')");
+
+        // 4 in-window postings in District 1, Role 1 (2026-08-15) and 5 out-of-window postings (2026-06-15)
+        for (long jpId = 1; jpId <= 4; jpId++) {
+            jdbcTemplate.update("INSERT INTO job_posting (id, role_id, district_id, posted_on, level) VALUES (?, 1, 1, '2026-08-15', 'Mid')", jpId);
+        }
+        for (long jpId = 101; jpId <= 105; jpId++) {
+            jdbcTemplate.update("INSERT INTO job_posting (id, role_id, district_id, posted_on, level) VALUES (?, 1, 1, '2026-06-15', 'Senior')", jpId);
+            jdbcTemplate.update("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (?, 3, 'Advanced')", jpId);
+        }
+
+        // Skill 1 & Skill 2: 2 Intermediate, 1 Basic -> typical = Intermediate
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (1, 1, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (2, 1, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (3, 1, 'Basic')");
+
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (1, 2, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (2, 2, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (3, 2, 'Basic')");
+
+        // Skill 3: 2 Basic, 2 Intermediate -> tie breaks to lower level (Basic)
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (1, 3, 'Basic')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (2, 3, 'Basic')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (3, 3, 'Intermediate')");
+        jdbcTemplate.execute("INSERT INTO posting_skill (posting_id, skill_id, required_level) VALUES (4, 3, 'Intermediate')");
+
+        mockMvc.perform(get("/api/courses/10/alignment?role=1&district=1"))
+            .andExpect(status().isOk())
+            .andExpect(jsonPath("$.coverageScore", closeTo(70.0, TOLERANCE)))
+            .andExpect(jsonPath("$.coveredSkills", hasSize(3)))
+            .andExpect(jsonPath("$.coveredSkills[0].name", is("Kubernetes")))
+            .andExpect(jsonPath("$.coveredSkills[0].levelTooLow", is(false)))
+            .andExpect(jsonPath("$.coveredSkills[1].name", is("AWS")))
+            .andExpect(jsonPath("$.coveredSkills[2].name", is("Python")))
+            .andExpect(jsonPath("$.missingSkills", hasSize(1)))
+            .andExpect(jsonPath("$.missingSkills[0].name", is("Terraform")))
+            .andExpect(jsonPath("$.missingSkills[0].taughtLevel", is("Basic")))
+            .andExpect(jsonPath("$.missingSkills[0].requiredLevel", is("Intermediate")))
+            .andExpect(jsonPath("$.missingSkills[0].levelTooLow", is(true)));
+
+        // Shared batch scorer returns the exact same coverageScore
+        Map<CourseService.CourseRoleDistrictKey, Double> batchScores = courseService.getCourseCoverageScores(
+            List.of(new CourseService.CourseRoleDistrictKey(10L, 1L, 1L)),
+            1L
+        );
+        assertEquals(70.0, batchScores.get(new CourseService.CourseRoleDistrictKey(10L, 1L, 1L)), TOLERANCE);
     }
 }
 

@@ -4,11 +4,18 @@ import com.skillpath.backend.dto.ValidationRequest;
 import com.skillpath.backend.dto.ValidationResponse;
 import com.skillpath.backend.dto.ValidationSummaryItem;
 import com.skillpath.backend.exception.BadRequestException;
+import com.skillpath.backend.exception.RateLimitExceededException;
 import com.skillpath.backend.exception.ResourceNotFoundException;
+import com.skillpath.backend.exception.ServiceUnavailableException;
 import com.skillpath.backend.exception.TooManyRequestsException;
+import com.skillpath.backend.exception.UnauthorizedException;
+import com.skillpath.backend.service.ValidationAccessService;
 import com.skillpath.backend.service.ValidationService;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
 import java.util.Map;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.ExceptionHandler;
@@ -24,13 +31,23 @@ import org.springframework.web.bind.annotation.RestController;
 public class ValidationController {
 
     private final ValidationService validationService;
+    private final ValidationAccessService validationAccessService;
 
-    public ValidationController(ValidationService validationService) {
+    @Autowired
+    public ValidationController(
+        ValidationService validationService,
+        ValidationAccessService validationAccessService
+    ) {
         this.validationService = validationService;
+        this.validationAccessService = validationAccessService;
     }
 
     @PostMapping
-    public ResponseEntity<ValidationResponse> createValidation(@RequestBody ValidationRequest request) {
+    public ResponseEntity<ValidationResponse> createValidation(
+        @RequestBody ValidationRequest request,
+        HttpServletRequest httpRequest
+    ) {
+        validationAccessService.authorizeAndTrackPost(httpRequest);
         ValidationResponse response = validationService.createValidation(request);
         return ResponseEntity.status(HttpStatus.CREATED).body(response);
     }
@@ -66,6 +83,32 @@ public class ValidationController {
     @ExceptionHandler(TooManyRequestsException.class)
     public ResponseEntity<Map<String, Object>> handleTooManyRequests(TooManyRequestsException ex) {
         return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS).body(Map.of(
+            "error", ex.getMessage(),
+            "message", ex.getMessage()
+        ));
+    }
+
+    @ExceptionHandler(RateLimitExceededException.class)
+    public ResponseEntity<Map<String, Object>> handleRateLimitExceeded(RateLimitExceededException ex) {
+        return ResponseEntity.status(HttpStatus.TOO_MANY_REQUESTS)
+            .header(HttpHeaders.RETRY_AFTER, String.valueOf(ex.getRetryAfterSeconds()))
+            .body(Map.of(
+                "error", ex.getMessage(),
+                "message", ex.getMessage()
+            ));
+    }
+
+    @ExceptionHandler(UnauthorizedException.class)
+    public ResponseEntity<Map<String, Object>> handleUnauthorized(UnauthorizedException ex) {
+        return ResponseEntity.status(HttpStatus.UNAUTHORIZED).body(Map.of(
+            "error", ex.getMessage(),
+            "message", ex.getMessage()
+        ));
+    }
+
+    @ExceptionHandler(ServiceUnavailableException.class)
+    public ResponseEntity<Map<String, Object>> handleServiceUnavailable(ServiceUnavailableException ex) {
+        return ResponseEntity.status(HttpStatus.SERVICE_UNAVAILABLE).body(Map.of(
             "error", ex.getMessage(),
             "message", ex.getMessage()
         ));

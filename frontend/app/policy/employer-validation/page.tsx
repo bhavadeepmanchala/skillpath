@@ -70,6 +70,7 @@ export default function EmployerValidationPage() {
   const [status, setStatus] = useState<"CONFIRMED" | "DISPUTED" | "">("")
   const [showNote, setShowNote] = useState(false)
   const [note, setNote] = useState("")
+  const [apiKey, setApiKey] = useState("")
 
   // Form submission state & feedback
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -236,12 +237,15 @@ export default function EmployerValidationPage() {
     setSubmitError(null)
 
     try {
-      const response = await createValidation({
-        roleId: Number(selectedRoleId),
-        skillId: selectedSkillId,
-        status,
-        note: note.trim() ? note.trim() : null,
-      })
+      const response = await createValidation(
+        {
+          roleId: Number(selectedRoleId),
+          skillId: selectedSkillId,
+          status,
+          note: note.trim() ? note.trim() : null,
+        },
+        apiKey
+      )
 
       const skillName = selectedSkill?.name || `Skill #${selectedSkillId}`
       setSubmitSuccess(
@@ -254,10 +258,28 @@ export default function EmployerValidationPage() {
       await loadCounts(selectedRoleId, selectedSkillId)
     } catch (err) {
       if (err instanceof ValidationApiError) {
-        if (err.status === 429) {
+        if (err.status === 401) {
           setSubmitError({
             message:
-              "The demo has reached its 2,000 validation submission limit. Further writes are restricted.",
+              "Invalid or missing employer access key. Enter the shared access key and try again.",
+            isNetwork: false,
+          })
+        } else if (err.status === 503) {
+          setSubmitError({
+            message:
+              "Validation submissions are currently disabled on the server (VALIDATION_API_KEY is not configured).",
+            isNetwork: false,
+          })
+        } else if (err.status === 429) {
+          const isCapLimit = err.message.includes("Maximum total validations limit reached")
+          const retryHint =
+            err.retryAfterSeconds != null
+              ? ` Please wait ${err.retryAfterSeconds} seconds before trying again.`
+              : " Please wait a minute before trying again."
+          setSubmitError({
+            message: isCapLimit
+              ? "The demo has reached its 2,000 validation submission limit. Further writes are restricted."
+              : `Rate limit reached for validation submissions.${retryHint}`,
             isNetwork: false,
           })
         } else if (err.status === 404) {
@@ -745,6 +767,32 @@ export default function EmployerValidationPage() {
                       />
                     </div>
                   )}
+                </div>
+
+                {/* Employer Access Key (React state only) */}
+                <div className="space-y-1.5 pt-1 border-t border-border/60">
+                  <label
+                    htmlFor="employer-access-key"
+                    className="block text-xs font-semibold text-foreground"
+                  >
+                    Employer Access Key
+                  </label>
+                  <input
+                    id="employer-access-key"
+                    name="employerAccessKey"
+                    type="password"
+                    autoComplete="off"
+                    value={apiKey}
+                    onChange={(e) => {
+                      setApiKey(e.target.value)
+                      setSubmitError(null)
+                    }}
+                    placeholder="Enter shared employer validation key..."
+                    className="w-full rounded-md border border-border bg-background px-3 py-2 text-xs text-foreground placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Held in memory for this page session only; never saved to browser storage.
+                  </p>
                 </div>
 
                 {/* Submit Action */}

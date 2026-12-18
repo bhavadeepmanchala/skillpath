@@ -1,6 +1,5 @@
 package com.skillpath.backend.service;
 
-import com.skillpath.backend.dto.CourseAlignmentResponse;
 import com.skillpath.backend.dto.CourseSuggestionItem;
 import com.skillpath.backend.dto.CourseSuggestionRoleItem;
 import com.skillpath.backend.dto.CourseSuggestionsResponse;
@@ -10,9 +9,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
@@ -168,6 +169,15 @@ public class CourseSuggestionService {
         int effectiveSeatsPerTrainer = Math.max(1, this.seatsPerTrainer);
         int effectiveMaxItems = Math.max(0, this.maxItems);
 
+        Set<CourseService.CourseRoleDistrictKey> coverageTargets = new HashSet<>();
+        for (CandidateCourse candidate : candidates) {
+            for (RoleRef role : rolesByCourse.getOrDefault(candidate.id(), List.of())) {
+                coverageTargets.add(new CourseService.CourseRoleDistrictKey(candidate.id(), role.id(), districtId));
+            }
+        }
+        Map<CourseService.CourseRoleDistrictKey, Double> coverageScores =
+            courseService.getCourseCoverageScores(coverageTargets, districtId);
+
         for (CandidateCourse candidate : candidates) {
             List<RoleRef> linkedRoles = rolesByCourse.getOrDefault(candidate.id(), List.of());
 
@@ -204,7 +214,7 @@ public class CourseSuggestionService {
                 continue;
             }
 
-            double coverage = computeCourseCoverage(candidate.id(), districtId, linkedRoles);
+            double coverage = computeCourseCoverage(candidate.id(), districtId, linkedRoles, coverageScores);
             if (coverage < this.minCoverage) {
                 continue;
             }
@@ -347,16 +357,25 @@ public class CourseSuggestionService {
         return rolesByCourse;
     }
 
-    private double computeCourseCoverage(Long courseId, Long districtId, List<RoleRef> linkedRoles) {
+    private double computeCourseCoverage(
+        Long courseId,
+        Long districtId,
+        List<RoleRef> linkedRoles,
+        Map<CourseService.CourseRoleDistrictKey, Double> coverageScores
+    ) {
         if (linkedRoles.isEmpty()) {
             return 0.0;
         }
         double sum = 0.0;
         int count = 0;
         for (RoleRef role : linkedRoles) {
-            CourseAlignmentResponse resp = courseService.getCourseAlignment(courseId, role.id(), districtId, null, null);
-            sum += resp.coverageScore();
-            count++;
+            Double score = coverageScores.get(
+                new CourseService.CourseRoleDistrictKey(courseId, role.id(), districtId)
+            );
+            if (score != null) {
+                sum += score;
+                count++;
+            }
         }
         return count > 0 ? sum / count : 0.0;
     }

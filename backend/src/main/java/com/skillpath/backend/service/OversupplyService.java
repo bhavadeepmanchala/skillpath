@@ -1,6 +1,5 @@
 package com.skillpath.backend.service;
 
-import com.skillpath.backend.dto.CourseAlignmentResponse;
 import com.skillpath.backend.dto.CourseOversupplyItem;
 import com.skillpath.backend.dto.FlagsResponse;
 import com.skillpath.backend.exception.ResourceNotFoundException;
@@ -9,9 +8,11 @@ import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -196,8 +197,6 @@ public class OversupplyService {
             }
         }
 
-        Map<CourseRoleDistrictKey, Double> coverageMemo = new HashMap<>();
-
         Date maxDateSql = jdbcTemplate.queryForObject(
             "SELECT MAX(posted_on) FROM job_posting",
             Date.class
@@ -379,120 +378,129 @@ public class OversupplyService {
             }, skillQueryParams.toArray());
         }
 
-        List<CourseOversupplyItem> items = jdbcTemplate.query(
+        List<FlagRow> rawRows = jdbcTemplate.query(
             sql.toString(),
-            (rs, rowNum) -> {
-                long courseId = rs.getLong("course_id");
-                String courseName = rs.getString("course_name");
-                long distId = rs.getLong("district_id");
-                String distName = rs.getString("district_name");
-                int year = rs.getInt("offering_year");
-                int seats = rs.getInt("seats");
-                int trainers = rs.getInt("trainers");
-                long linkedRoleCount = rs.getLong("linked_role_count");
-                long postingsInWindow = rs.getLong("postings_in_window");
-
-                double estimatedOpenings = postingsInWindow * effectiveScalingFactor;
-                Double oversupplyRatio = null;
-                boolean lowSample = estimatedOpenings < effectiveMinOpenings;
-
-                if (estimatedOpenings > 0.0) {
-                    oversupplyRatio = (double) seats / estimatedOpenings;
-                }
-
-                boolean oversupplied = oversupplyRatio != null
-                    && oversupplyRatio > effectiveThreshold
-                    && !lowSample;
-
-                // --- Obsolete Flag Calculation ---
-                // 1. Coverage: reuse CourseService.getCourseAlignment across linked roles
-                List<Long> linkedRoles = courseRolesMap.getOrDefault(courseId, List.of());
-                double coverage = 0.0;
-                if (!linkedRoles.isEmpty()) {
-                    double sumCoverage = 0.0;
-                    int count = 0;
-                    for (Long roleId : linkedRoles) {
-                        CourseRoleDistrictKey crdKey = new CourseRoleDistrictKey(courseId, roleId, distId);
-                        Double roleCoverage = coverageMemo.get(crdKey);
-                        if (roleCoverage == null) {
-                            try {
-                                CourseAlignmentResponse resp = courseService.getCourseAlignment(courseId, roleId, distId, null, null);
-                                roleCoverage = resp.coverageScore();
-                                coverageMemo.put(crdKey, roleCoverage);
-                            } catch (Exception e) {
-                                // ignore / skip if role or alignment lookup fails
-                            }
-                        }
-                        if (roleCoverage != null) {
-                            sumCoverage += roleCoverage;
-                            count++;
-                        }
-                    }
-                    if (count > 0) {
-                        coverage = sumCoverage / count;
-                    }
-                }
-
-                // 2. Key skills trend
-                CourseDistrictKey key = new CourseDistrictKey(courseId, distId);
-                long denomPrev = denomPrevMap.getOrDefault(key, 0L);
-                long denomLatest = denomLatestMap.getOrDefault(key, 0L);
-                List<SkillPostings> skills = skillPostingsMap.getOrDefault(key, List.of());
-
-                int keySkillCount = 0;
-                int fallingSkillCount = 0;
-                double weightedTrendSum = 0.0;
-                double totalLatestShare = 0.0;
-
-                for (SkillPostings sp : skills) {
-                    if (sp.postingsLatest + sp.postingsPrev < this.minPostings) {
-                        continue; // min-postings guard
-                    }
-                    double prevShare = (denomPrev > 0) ? ((double) sp.postingsPrev / denomPrev) : 0.0;
-                    double latestShare = (denomLatest > 0) ? ((double) sp.postingsLatest / denomLatest) : 0.0;
-                    double trend = latestShare - prevShare;
-
-                    keySkillCount++;
-                    if (trend < 0.0) {
-                        fallingSkillCount++;
-                    }
-                    weightedTrendSum += (trend * latestShare);
-                    totalLatestShare += latestShare;
-                }
-
-                double keySkillTrend = (keySkillCount > 0 && totalLatestShare > 0.0)
-                    ? (weightedTrendSum / totalLatestShare)
-                    : 0.0;
-
-                // obsolete = coverage < obsoleteCoverageThreshold AND keySkillTrend < 0
-                // If there are no key skills, keySkillTrend = 0 and obsolete = false.
-                boolean obsolete = (keySkillCount > 0)
-                    && (coverage < effectiveObsoleteThreshold)
-                    && (keySkillTrend < 0.0);
-
-                return new CourseOversupplyItem(
-                    courseId,
-                    courseName,
-                    distId,
-                    distName,
-                    year,
-                    seats,
-                    trainers,
-                    linkedRoleCount,
-                    postingsInWindow,
-                    estimatedOpenings,
-                    oversupplyRatio,
-                    oversupplied,
-                    lowSample,
-                    obsolete,
-                    coverage,
-                    keySkillTrend,
-                    keySkillCount,
-                    fallingSkillCount
-                );
-            },
+            (rs, rowNum) -> new FlagRow(
+                rs.getLong("course_id"),
+                rs.getString("course_name"),
+                rs.getLong("district_id"),
+                rs.getString("district_name"),
+                rs.getInt("offering_year"),
+                rs.getInt("seats"),
+                rs.getInt("trainers"),
+                rs.getLong("linked_role_count"),
+                rs.getLong("postings_in_window")
+            ),
             params.toArray()
         );
+
+        Set<CourseService.CourseRoleDistrictKey> coverageTargets = new HashSet<>();
+        for (FlagRow row : rawRows) {
+            for (Long roleId : courseRolesMap.getOrDefault(row.courseId(), List.of())) {
+                coverageTargets.add(new CourseService.CourseRoleDistrictKey(row.courseId(), roleId, row.districtId()));
+            }
+        }
+        Map<CourseService.CourseRoleDistrictKey, Double> coverageScores =
+            courseService.getCourseCoverageScores(coverageTargets, districtId);
+
+        List<CourseOversupplyItem> items = new ArrayList<>(rawRows.size());
+        for (FlagRow row : rawRows) {
+            long courseId = row.courseId();
+            long distId = row.districtId();
+            int seats = row.seats();
+            long postingsInWindow = row.postingsInWindow();
+
+            double estimatedOpenings = postingsInWindow * effectiveScalingFactor;
+            Double oversupplyRatio = null;
+            boolean lowSample = estimatedOpenings < effectiveMinOpenings;
+
+            if (estimatedOpenings > 0.0) {
+                oversupplyRatio = (double) seats / estimatedOpenings;
+            }
+
+            boolean oversupplied = oversupplyRatio != null
+                && oversupplyRatio > effectiveThreshold
+                && !lowSample;
+
+            // --- Obsolete Flag Calculation ---
+            // 1. Coverage: shared level-aware calculation across linked roles
+            List<Long> linkedRoles = courseRolesMap.getOrDefault(courseId, List.of());
+            double coverage = 0.0;
+            if (!linkedRoles.isEmpty()) {
+                double sumCoverage = 0.0;
+                int count = 0;
+                for (Long roleId : linkedRoles) {
+                    Double roleCoverage = coverageScores.get(
+                        new CourseService.CourseRoleDistrictKey(courseId, roleId, distId)
+                    );
+                    if (roleCoverage != null) {
+                        sumCoverage += roleCoverage;
+                        count++;
+                    }
+                }
+                if (count > 0) {
+                    coverage = sumCoverage / count;
+                }
+            }
+
+            // 2. Key skills trend
+            CourseDistrictKey key = new CourseDistrictKey(courseId, distId);
+            long denomPrev = denomPrevMap.getOrDefault(key, 0L);
+            long denomLatest = denomLatestMap.getOrDefault(key, 0L);
+            List<SkillPostings> skills = skillPostingsMap.getOrDefault(key, List.of());
+
+            int keySkillCount = 0;
+            int fallingSkillCount = 0;
+            double weightedTrendSum = 0.0;
+            double totalLatestShare = 0.0;
+
+            for (SkillPostings sp : skills) {
+                if (sp.postingsLatest + sp.postingsPrev < this.minPostings) {
+                    continue; // min-postings guard
+                }
+                double prevShare = (denomPrev > 0) ? ((double) sp.postingsPrev / denomPrev) : 0.0;
+                double latestShare = (denomLatest > 0) ? ((double) sp.postingsLatest / denomLatest) : 0.0;
+                double trend = latestShare - prevShare;
+
+                keySkillCount++;
+                if (trend < 0.0) {
+                    fallingSkillCount++;
+                }
+                weightedTrendSum += (trend * latestShare);
+                totalLatestShare += latestShare;
+            }
+
+            double keySkillTrend = (keySkillCount > 0 && totalLatestShare > 0.0)
+                ? (weightedTrendSum / totalLatestShare)
+                : 0.0;
+
+            // obsolete = coverage < obsoleteCoverageThreshold AND keySkillTrend < 0
+            // If there are no key skills, keySkillTrend = 0 and obsolete = false.
+            boolean obsolete = (keySkillCount > 0)
+                && (coverage < effectiveObsoleteThreshold)
+                && (keySkillTrend < 0.0);
+
+            items.add(new CourseOversupplyItem(
+                courseId,
+                row.courseName(),
+                distId,
+                row.districtName(),
+                row.year(),
+                seats,
+                row.trainers(),
+                row.linkedRoleCount(),
+                postingsInWindow,
+                estimatedOpenings,
+                oversupplyRatio,
+                oversupplied,
+                lowSample,
+                obsolete,
+                coverage,
+                keySkillTrend,
+                keySkillCount,
+                fallingSkillCount
+            ));
+        }
 
         items.sort(
             Comparator.comparing(
@@ -522,7 +530,17 @@ public class OversupplyService {
     }
 
     public record FlagsCacheKey(Long districtId, int minOpenings) {}
-    private record CourseRoleDistrictKey(long courseId, long roleId, long districtId) {}
+    private record FlagRow(
+        long courseId,
+        String courseName,
+        long districtId,
+        String districtName,
+        int year,
+        int seats,
+        int trainers,
+        long linkedRoleCount,
+        long postingsInWindow
+    ) {}
     private record CourseDistrictKey(long courseId, long districtId) {}
     private record SkillPostings(long skillId, long postingsPrev, long postingsLatest) {}
 }

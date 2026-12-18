@@ -120,6 +120,7 @@ jobs:
           SPRING_DATASOURCE_USERNAME: skillpath
           SPRING_DATASOURCE_PASSWORD: smoke_test_password
           PGPASSWORD: smoke_test_password
+          VALIDATION_API_KEY: smoke_test_validation_key
         run: |
           set -euo pipefail
 
@@ -176,6 +177,7 @@ jobs:
           # Verify POST /api/validations (201) and GET /api/validations (confirmedCount == 1)
           STATUS=$(curl -sS -o /tmp/post_val.json -w "%{http_code}" -X POST http://localhost:8080/api/validations \
             -H "Content-Type: application/json" \
+            -H "X-Employer-Key: smoke_test_validation_key" \
             -d '{"roleId":1,"skillId":1,"status":"CONFIRMED","note":"postgres-smoke"}')
           test "$STATUS" -eq 201
           curl -fsS "http://localhost:8080/api/validations?role=1&skill=1" | python3 -c '
