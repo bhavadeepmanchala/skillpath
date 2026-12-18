@@ -40,7 +40,7 @@ The backend runs on a free tier and sleeps when idle, so the first visit shows a
 - **Deterministic scoring:** All numbers come from deterministic backend code (no AI-generated numbers; student readiness is computed in the frontend from backend demand shares).
 - **Reproducible synthetic data:** Seeded generator (seed 42) produces identical table counts (40,000 postings, 81 skills, 18 roles, 40 districts, 24 courses) and an identical `demand_monthly` hash across runs.
 - **Spring Boot 4 + Flyway + JPA:** Uses PostgreSQL on Neon in production and H2 in-memory for tests and local runs.
-- **Tested with CI:** 167 backend tests and 77 frontend tests run on GitHub Actions CI.
+- **Tested with CI:** 172 backend tests and 79 frontend tests run on GitHub Actions CI.
 - **Honest limitations:** Synthetic data, demo-only login, and tuned thresholds are documented in full.
 
 **Tech stack:** Java 21 · Spring Boot 4.1.1 · Flyway · PostgreSQL (Neon) / H2 · Next.js 16.4.5 · React 19
@@ -135,7 +135,7 @@ The Next.js client renders policymaker and student interfaces, communicating via
 
 - **Demand Share:** `Demand Share = Postings With Skill / Total Postings in Scope`.
 - **Trend (Momentum):** `Momentum = Demand Share (latest) - Demand Share (previous)` across equal windows (default 3 months; guard `skillpath.trends.min-postings=20`).
-- **Course Coverage:** `Course Coverage = (sum of Demand Share for covered top-15 skills / sum of Demand Share for all top-15 skills) * 100` (3-month window; ignores `taught_level`).
+- **Course Coverage:** `Course Coverage = (sum of Demand Share for covered top-15 skills / sum of Demand Share for all top-15 skills) * 100` (3-month window; requires `taught_level >= typical required_level` in scope with ties broken to the lower level, missing levels count as met, and taught-but-too-low skills stay in `missingSkills` with `levelTooLow: true`).
 - **Oversupply Ratio:** `Oversupply Ratio = Course Seats / Estimated Openings` over trailing 12 months (`estimatedOpenings = postingsInWindow * scalingFactor`, default 1.0); flagged when `ratio > 1.5` and `lowSample == false` (`estimatedOpenings >= 20`).
 - **Obsolete Flag:** Flagged when `Coverage < skillpath.flags.obsolete-coverage-threshold` (40.0%) and `Key Skill Trend < 0`, where `Key Skill Trend = sum(trend_i * latestShare_i) / sum(latestShare_i)` over taught skills passing `min-postings=20` (0 / `false` if none).
 - **Gap Score:** `Gap Score = Demand Share (last 3m) * (1.0 - Course Coverage) * Growth Factor`.
@@ -154,17 +154,17 @@ Verified by `CourseControllerTest`, `CourseRecommendationsControllerTest`, `Cour
 | `GET` | `/api/roles` | None | Roles (`id`, `name`, `sector`) sorted by name |
 | `GET` | `/api/skills` | None | Skills (`id`, `name`, `category`, `aliases`) sorted by name |
 | `GET` | `/api/courses` | None | Courses (`id`, `name`, `sector`, `durationWeeks`, `skillCount`, `linkedRoleCount`) |
-| `GET` | `/api/courses/{id}/alignment` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score (0–100), postings in scope, covered/missing skills |
+| `GET` | `/api/courses/{id}/alignment` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score (0–100), postings in scope, covered/missing skills (with `taughtLevel`, `requiredLevel`, `levelTooLow`) |
 | `GET` | `/api/courses/{id}/recommendations` | `district` | Ranked add/retire skills with shares, trends, relative growth, add scores |
 | `GET` | `/api/flags` | `district`, `minOpenings` | Oversupply ratios, obsolete flags, coverage, keySkillTrend/Count, fallingSkillCount |
-| `GET` | `/api/alignment/courses` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score, postings in scope, and covered/missing skills for all courses (sorted by `id`) |
+| `GET` | `/api/alignment/courses` | `role` (required), `district`, `topN`, `windowMonths` | Coverage score, postings in scope, and covered/missing skills (`levelTooLow`) for all courses (sorted by `id`) |
 | `GET` | `/api/alignment/gaps` | `district` | Top 10 national or district-scoped skill gaps with share, coverage, growth factors |
 | `GET` | `/api/demand/summary` | None | National KPIs: postings, skills, roles, districts, courses, latest month |
 | `GET` | `/api/demand/skills` | `role`, `district`, `from`, `to`, `limit` | Ranked skills with counts, shares, and validation counts/confidence |
 | `GET` | `/api/demand/skills/{id}/trend` | `role`, `district`, `from`, `to` | Monthly posting count and share trend points |
 | `GET` | `/api/demand/trends` | `role`, `district`, `window`, `limit` | Top rising and declining skills with window date ranges |
 | `GET` | `/api/demand/districts` | `from`, `to` | Postings by district and percentage share |
-| `POST` | `/api/validations` | JSON body: `roleId`, `skillId`, `status`, `note` | Creates `CONFIRMED`/`DISPUTED` validation (201) with updated confidence |
+| `POST` | `/api/validations` | Header `X-Employer-Key`; JSON body: `roleId`, `skillId`, `status`, `note` | Creates `CONFIRMED`/`DISPUTED` validation (201) with confidence; rate-limited (429) and key-gated (401/503) |
 | `GET` | `/api/validations` | `role`, `skill` | Summary rows per `(roleId, skillId)` with counts and confidence (max 100) |
 | `GET` | `/api/districts/{id}/plan` | `targetRatio`, `expandBelowRatio`, `reviseCoverageThreshold`, `reviseMaxSkills`, `seatsPerTrainer`, `minOpenings` | District training plan (`REDUCE`, `REVISE`, `EXPAND`, `KEEP`), allocations, totals, config |
 | `GET` | `/api/districts/{id}/course-suggestions` | None | Ranked unoffered course suggestions (`score`, `unmetOpenings`, `coverage`, `suggestedSeats`, `trainersNeeded`), config |
@@ -195,9 +195,9 @@ cd frontend; npm install; npm run dev
 ## Testing
 
 ```powershell
-cd backend; .\mvnw.cmd test         # 167 tests passing, 0 failures, 0 errors (default; runs in CI)
-cd backend; .\mvnw.cmd test -Pfast   # 151 fast tests (excludes @Tag("slow"))
-cd frontend; npm test               # 77 Vitest tests passing across 9 test files
+cd backend; .\mvnw.cmd test         # 172 tests passing, 0 failures, 0 errors (default; runs in CI)
+cd backend; .\mvnw.cmd test -Pfast   # 156 fast tests (excludes @Tag("slow"))
+cd frontend; npm test               # 79 Vitest tests passing across 10 test files
 ```
 - The full backend suite (`.\mvnw.cmd test`) is the default and runs in CI. `-Pfast` skips `AlignmentControllerTest` and the other full-seed `@Tag("slow")` tests, so the full suite must be run before every push.
 - CI also runs a `postgres-smoke` job against a throwaway PostgreSQL 18 container (Flyway migrations, `seed,postgres` boot, `/api/flags`, `/api/validations` persistence, and restart idempotency).
@@ -212,21 +212,19 @@ Frontend runs on Vercel (`https://skillpath-v.vercel.app`); backend runs on Rend
 | `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` | Backend (H2 local) | Optional JDBC URL/credentials; defaults to in-memory H2 (`sa` / empty) |
 | `SPRING_DATASOURCE_URL`, `_USERNAME`, `_PASSWORD` | Backend (Neon live) | PostgreSQL JDBC URL (`jdbc:postgresql://<neon-host>/neondb?sslmode=require`) and credentials |
 | `SPRING_PROFILES_ACTIVE` | Backend | Set to `seed,postgres` on live; seeding skips when key tables are already populated |
-| `GEMINI_API_KEY` | Backend | API key for legacy v1 `/api/analyze` fallback |
+| `VALIDATION_API_KEY` | Backend | Shared access key required in `X-Employer-Key` for `POST /api/validations` (unset returns `503`) |
 | `CORS_ALLOWED_ORIGINS` | Backend | Comma-separated allowed CORS origins for `/api/**` (defaults to `http://localhost:3000,http://127.0.0.1:3000`; `*` and empty values fail startup) |
 | `NEXT_PUBLIC_BACKEND_URL` | Frontend | Backend API URL (defaults to `http://127.0.0.1:8080` when unset) |
 
 ## Limitations
 
 - **Synthetic Data:** All 40,000 postings, courses, offerings, and outcomes are generated by a seeded generator (seed 42); no real employer, job, or placement data exists.
-- **Demo Auth & Open Validations:** Login uses `localStorage` only (no accounts/passwords); `POST /api/validations` has no auth and relies on a 2,000-row cap (`skillpath.validations.max-total=2000`, HTTP 429 when full), `CONFIRMED`/`DISPUTED` enum validation, and 500-char plain-text notes.
+- **Demo Login & Shared Validation Key:** Login uses `localStorage` only (no accounts); `POST /api/validations` uses a shared `VALIDATION_API_KEY` access key (not user login), rate limits (5/min per client via `X-Forwarded-For`, 30/min overall), and a 2,000-row cap.
 - **Tuned Thresholds:** Thresholds (40% obsolete coverage, 10% retire decline / 40% share, plan ratios, 25 seats/trainer) are tuned defaults, not empirically validated; in seeded data, Course 2 ("Data Science & Machine Learning") omits Machine Learning and Artificial Intelligence.
-- **Course Coverage Ignores Proficiency:** Evaluates binary skill presence and ignores `taught_level`.
 - **Client-Side Student Readiness & Ephemeral State:** Readiness % is computed in React from backend skill shares; ticks/profiles persist only in `localStorage` or URL params.
-- **Local H2 vs. Neon PostgreSQL:** Local runs/tests use in-memory H2 (resets on stop, including validations); live runs on Neon PostgreSQL (persists across restarts; Flyway, 14 table counts, `demand_monthly` hash, and 23 GET endpoints verified identical on Neon dev, while automated tests run on H2 only).
+- **Local H2 vs. Neon PostgreSQL:** Local runs/tests use in-memory H2 (resets on stop); live runs on Neon PostgreSQL (persists across restarts; automated tests run on H2 only).
 - **Free-Tier Cold Start:** Render sleeps when idle, causing an ~80–100 s wake delay on first visit.
-- **Map:** Simplified state outlines, no district boundary polygons (no clean open source covers all post-2014 districts), and approximate district centres (not city centres); for illustration only.
-- **Legacy v1 Backend Code:** `AnalyzeController` (`/api/analyze`), `SkillMatchService`, `GeminiService`, and `data.json` remain for legacy v1 only; no v2 pages call them.
+- **Map:** Simplified state outlines, no district boundary polygons, and approximate district centres; for illustration only.
 
 ## Data and map attribution
 
@@ -241,4 +239,5 @@ SkillPath source code is released under the [MIT License](LICENSE). The map data
 ## Roadmap
 
 - A non-blocking flags warm-up to shorten the cold-start wake time of the free backend.
-- Gemini-powered plain-text explanations for v2 scores and reports.
+- Per-user employer accounts if validation submissions expand beyond a shared access key.
+- Optional AI plain-text explanations for v2 scores and reports.

@@ -888,7 +888,7 @@ export default function WorkforceSkillGapsPage() {
                 </div>
 
                 <div className="p-3 rounded-lg border border-border/80 bg-muted/20 text-xs text-muted-foreground leading-relaxed">
-                  Coverage score reflects presence in curriculum vs top {selectedCourseDrawer.topN} demanded skills. Coverage ignores the taught level of a skill.
+                  Coverage score reflects presence and taught level vs typical employer required level across the top {selectedCourseDrawer.topN} demanded skills.
                 </div>
 
                 {/* Covered Skills */}
@@ -941,10 +941,19 @@ export default function WorkforceSkillGapsPage() {
                       {selectedCourseDrawer.missingSkills.map((s) => (
                         <div
                           key={s.skillId}
-                          className="flex items-center justify-between text-xs py-1 px-1.5 rounded hover:bg-muted/40"
+                          className="flex items-center justify-between gap-2 text-xs py-1 px-1.5 rounded hover:bg-muted/40"
                         >
-                          <span className="text-muted-foreground">{s.name}</span>
-                          <span className="font-mono text-[11px] tabular-nums font-semibold text-attention-foreground">
+                          <span className="text-muted-foreground">
+                            {s.name}
+                            {s.levelTooLow && (
+                              <span className="ml-1.5 inline-block rounded bg-attention-subtle px-1.5 py-0.5 text-[10px] font-medium text-attention-foreground">
+                                {s.taughtLevel && s.requiredLevel
+                                  ? `Taught ${s.taughtLevel} · needs ${s.requiredLevel}`
+                                  : "Taught level too low"}
+                              </span>
+                            )}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums font-semibold text-attention-foreground shrink-0">
                             {formatPercent(s.demandShare)}
                           </span>
                         </div>

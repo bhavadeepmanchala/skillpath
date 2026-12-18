@@ -326,6 +326,9 @@ export interface SkillShareItem {
   skillId: number
   name: string
   demandShare: number
+  taughtLevel?: string | null
+  requiredLevel?: string | null
+  levelTooLow?: boolean
 }
 
 export interface CourseAlignmentResponse {

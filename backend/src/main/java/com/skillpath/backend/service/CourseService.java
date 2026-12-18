@@ -5,12 +5,15 @@ import com.skillpath.backend.dto.CourseItem;
 import com.skillpath.backend.dto.SkillShareItem;
 import com.skillpath.backend.exception.BadRequestException;
 import com.skillpath.backend.exception.ResourceNotFoundException;
+import java.sql.Date;
 import java.time.YearMonth;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import org.springframework.beans.factory.annotation.Value;
@@ -60,6 +63,8 @@ public class CourseService {
         .reversed()
         .thenComparing(SkillShareItem::name);
 
+    public record CourseRoleDistrictKey(long courseId, long roleId, long districtId) {}
+
     private record AlignmentScopeParams(
         Long roleId,
         String roleName,
@@ -68,19 +73,76 @@ public class CourseService {
         int effectiveTopN
     ) {}
 
+    private record RoleDistrictKey(long roleId, long districtId) {}
+
+    private record LevelBest(String level, long count) {}
+
     private record RoleDemandScope(
         long postingsInScope,
         List<SkillShareItem> topSkills,
-        double sumTopDemandShare
+        double sumTopDemandShare,
+        Map<Long, String> typicalRequiredLevels
     ) {}
 
     private record CourseSummary(long id, String name) {}
 
+    public static int levelRank(String level) {
+        if (level == null) {
+            return 0;
+        }
+        return switch (level.trim().toLowerCase(Locale.ROOT)) {
+            case "basic" -> 1;
+            case "intermediate" -> 2;
+            case "advanced" -> 3;
+            default -> 0;
+        };
+    }
+
+    public static boolean isLevelMet(String taughtLevel, String requiredLevel) {
+        int requiredRank = levelRank(requiredLevel);
+        int taughtRank = levelRank(taughtLevel);
+        if (requiredRank == 0 || taughtRank == 0) {
+            return true;
+        }
+        return taughtRank >= requiredRank;
+    }
+
+    private static LevelBest pickBetterLevel(LevelBest current, String candidateLevel, long candidateCount) {
+        if (candidateLevel == null || candidateLevel.isBlank()) {
+            return current;
+        }
+        String trimmed = candidateLevel.trim();
+        if (current == null || candidateCount > current.count()) {
+            return new LevelBest(trimmed, candidateCount);
+        }
+        if (candidateCount < current.count()) {
+            return current;
+        }
+        int candRank = levelRank(trimmed);
+        int curRank = levelRank(current.level());
+        if (candRank > 0 && curRank > 0) {
+            if (candRank < curRank) {
+                return new LevelBest(trimmed, candidateCount);
+            }
+            return current;
+        }
+        if (candRank > 0 && curRank == 0) {
+            return new LevelBest(trimmed, candidateCount);
+        }
+        if (candRank == 0 && curRank > 0) {
+            return current;
+        }
+        return trimmed.compareToIgnoreCase(current.level()) < 0
+            ? new LevelBest(trimmed, candidateCount)
+            : current;
+    }
+
     /**
      * Computes course alignment against a target role in a given district scope (or national if null).
      *
-     * Known limitation: taught_level is ignored for now per design; any skill taught by the course
-     * is counted as covered.
+     * A skill counts as covered only if taught_level is at or above the typical required_level
+     * (most common posting_skill.required_level in scope and window; tie breaks to lower level).
+     * Missing levels count as met. Taught-but-too-low skills stay in missingSkills with levelTooLow=true.
      * Edge case: If postingsInScope is 0, returns coverageScore 0.0 and empty covered/missing skill lists.
      */
     public CourseAlignmentResponse getCourseAlignment(
@@ -117,16 +179,18 @@ public class CourseService {
         );
         boolean roleLinkedToCourse = (roleLinkCount != null && roleLinkCount > 0);
 
-        // 5. Skills taught by course (taught_level ignored for now per known limitation)
-        List<Long> taughtSkillIdsList = jdbcTemplate.queryForList(
-            "SELECT skill_id FROM course_skill WHERE course_id = ?",
-            Long.class,
+        // 5. Skills taught by course with taught_level
+        Map<Long, String> courseSkillLevels = new HashMap<>();
+        jdbcTemplate.query(
+            "SELECT skill_id, taught_level FROM course_skill WHERE course_id = ?",
+            rs -> {
+                courseSkillLevels.put(rs.getLong("skill_id"), rs.getString("taught_level"));
+            },
             courseId
         );
-        Set<Long> courseSkillIds = new HashSet<>(taughtSkillIdsList);
 
         RoleDemandScope demandScope = loadRoleDemandScope(scope);
-        return buildCourseAlignmentResponse(courseId, courseName, scope, roleLinkedToCourse, demandScope, courseSkillIds);
+        return buildCourseAlignmentResponse(courseId, courseName, scope, roleLinkedToCourse, demandScope, courseSkillLevels);
     }
 
     /**
@@ -154,16 +218,7 @@ public class CourseService {
             )
         );
 
-        Map<Long, Set<Long>> courseSkillsMap = new HashMap<>();
-        jdbcTemplate.query(
-            "SELECT course_id, skill_id FROM course_skill",
-            rs -> {
-                long cId = rs.getLong("course_id");
-                long sId = rs.getLong("skill_id");
-                courseSkillsMap.computeIfAbsent(cId, k -> new HashSet<>()).add(sId);
-            }
-        );
-
+        Map<Long, Map<Long, String>> courseSkillsMap = loadAllCourseSkills();
         RoleDemandScope demandScope = loadRoleDemandScope(scope);
 
         return courses.stream()
@@ -173,9 +228,215 @@ public class CourseService {
                 scope,
                 linkedCourseIds.contains(c.id()),
                 demandScope,
-                courseSkillsMap.getOrDefault(c.id(), Set.of())
+                courseSkillsMap.getOrDefault(c.id(), Map.of())
             ))
             .toList();
+    }
+
+    /**
+     * Batch-computes coverage scores for a set of (courseId, roleId, districtId) triples
+     * using one aggregated scan per table and the exact same alignment scoring logic.
+     */
+    public Map<CourseRoleDistrictKey, Double> getCourseCoverageScores(
+        Collection<CourseRoleDistrictKey> targets,
+        Long filterDistrictId
+    ) {
+        if (targets == null || targets.isEmpty()) {
+            return Map.of();
+        }
+
+        String latestMonth = jdbcTemplate.queryForObject(
+            "SELECT MAX(\"month\") FROM demand_monthly",
+            String.class
+        );
+        if (latestMonth == null) {
+            Map<CourseRoleDistrictKey, Double> emptyScores = new HashMap<>();
+            for (CourseRoleDistrictKey key : targets) {
+                emptyScores.put(key, 0.0);
+            }
+            return emptyScores;
+        }
+
+        YearMonth latest = YearMonth.parse(latestMonth);
+        YearMonth start = latest.minusMonths(defaultWindowMonths - 1);
+        String fromMonth = start.toString();
+        String toMonth = latest.toString();
+        Date fromDate = Date.valueOf(start.atDay(1));
+        Date toDate = Date.valueOf(latest.atEndOfMonth());
+
+        Set<RoleDistrictKey> neededRoleDistricts = new HashSet<>();
+        for (CourseRoleDistrictKey target : targets) {
+            neededRoleDistricts.add(new RoleDistrictKey(target.roleId(), target.districtId()));
+        }
+
+        // 1. Total postings per (role_id, district_id)
+        Map<RoleDistrictKey, Long> postingsMap = new HashMap<>();
+        List<Object> totalParams = new ArrayList<>();
+        totalParams.add(fromMonth);
+        totalParams.add(toMonth);
+        String totalSql = "SELECT role_id, district_id, SUM(grp_total) AS postings_in_scope FROM (" +
+            "SELECT role_id, district_id, \"month\", MAX(postings_total) AS grp_total FROM demand_monthly " +
+            "WHERE \"month\" >= ? AND \"month\" <= ? ";
+        if (filterDistrictId != null) {
+            totalSql += "AND district_id = ? ";
+            totalParams.add(filterDistrictId);
+        }
+        totalSql += "GROUP BY district_id, role_id, \"month\") t GROUP BY role_id, district_id";
+
+        jdbcTemplate.query(totalSql, rs -> {
+            RoleDistrictKey rdKey = new RoleDistrictKey(rs.getLong("role_id"), rs.getLong("district_id"));
+            if (neededRoleDistricts.contains(rdKey)) {
+                long postings = rs.getLong("postings_in_scope");
+                if (postings > 0L) {
+                    postingsMap.put(rdKey, postings);
+                }
+            }
+        }, totalParams.toArray());
+
+        // 2. Skill demand per (role_id, district_id)
+        Map<RoleDistrictKey, List<SkillShareItem>> skillsByRoleDistrict = new HashMap<>();
+        if (!postingsMap.isEmpty()) {
+            List<Object> skillParams = new ArrayList<>();
+            skillParams.add(fromMonth);
+            skillParams.add(toMonth);
+            String skillSql = "SELECT dm.role_id, dm.district_id, dm.skill_id, s.name, SUM(dm.postings_with_skill) AS postings_with_skill " +
+                "FROM demand_monthly dm " +
+                "JOIN skill s ON s.id = dm.skill_id " +
+                "WHERE dm.\"month\" >= ? AND dm.\"month\" <= ? ";
+            if (filterDistrictId != null) {
+                skillSql += "AND dm.district_id = ? ";
+                skillParams.add(filterDistrictId);
+            }
+            skillSql += "GROUP BY dm.role_id, dm.district_id, dm.skill_id, s.name";
+
+            jdbcTemplate.query(skillSql, rs -> {
+                RoleDistrictKey rdKey = new RoleDistrictKey(rs.getLong("role_id"), rs.getLong("district_id"));
+                Long postingsInScope = postingsMap.get(rdKey);
+                if (postingsInScope != null && postingsInScope > 0L) {
+                    long skillId = rs.getLong("skill_id");
+                    String skillName = rs.getString("name");
+                    long withSkill = rs.getLong("postings_with_skill");
+                    double demandShare = (double) withSkill / postingsInScope;
+                    skillsByRoleDistrict
+                        .computeIfAbsent(rdKey, k -> new ArrayList<>())
+                        .add(new SkillShareItem(skillId, skillName, demandShare));
+                }
+            }, skillParams.toArray());
+        }
+
+        // Build top-N skills per (role_id, district_id) and track needed skill IDs
+        Map<RoleDistrictKey, List<SkillShareItem>> topSkillsByRoleDistrict = new HashMap<>();
+        Map<RoleDistrictKey, Double> sumTopByRoleDistrict = new HashMap<>();
+        Map<RoleDistrictKey, Set<Long>> topSkillIdsByRoleDistrict = new HashMap<>();
+        for (Map.Entry<RoleDistrictKey, List<SkillShareItem>> entry : skillsByRoleDistrict.entrySet()) {
+            List<SkillShareItem> sorted = new ArrayList<>(entry.getValue());
+            sorted.sort(SHARE_COMPARATOR);
+            List<SkillShareItem> topSkills = sorted.stream().limit(defaultTopNSkills).toList();
+            double sumTop = topSkills.stream().mapToDouble(SkillShareItem::demandShare).sum();
+            Set<Long> topIds = new HashSet<>(topSkills.size());
+            for (SkillShareItem item : topSkills) {
+                topIds.add(item.skillId());
+            }
+            topSkillsByRoleDistrict.put(entry.getKey(), topSkills);
+            sumTopByRoleDistrict.put(entry.getKey(), sumTop);
+            topSkillIdsByRoleDistrict.put(entry.getKey(), topIds);
+        }
+
+        // 3. One grouped scan of posting_skill for all needed (role_id, district_id, top skill_id)
+        Map<RoleDistrictKey, Map<Long, LevelBest>> bestLevelByRoleDistrict = new HashMap<>();
+        if (!topSkillIdsByRoleDistrict.isEmpty()) {
+            List<Object> levelParams = new ArrayList<>();
+            levelParams.add(fromDate);
+            levelParams.add(toDate);
+            String levelSql = "SELECT jp.role_id, jp.district_id, ps.skill_id, ps.required_level, COUNT(*) AS cnt " +
+                "FROM posting_skill ps " +
+                "JOIN job_posting jp ON jp.id = ps.posting_id " +
+                "WHERE jp.posted_on >= ? AND jp.posted_on <= ? ";
+            if (filterDistrictId != null) {
+                levelSql += "AND jp.district_id = ? ";
+                levelParams.add(filterDistrictId);
+            }
+            levelSql += "AND ps.required_level IS NOT NULL " +
+                "GROUP BY jp.role_id, jp.district_id, ps.skill_id, ps.required_level";
+
+            jdbcTemplate.query(levelSql, rs -> {
+                RoleDistrictKey rdKey = new RoleDistrictKey(rs.getLong("role_id"), rs.getLong("district_id"));
+                Set<Long> topIds = topSkillIdsByRoleDistrict.get(rdKey);
+                if (topIds == null) {
+                    return;
+                }
+                long skillId = rs.getLong("skill_id");
+                if (!topIds.contains(skillId)) {
+                    return;
+                }
+                String reqLevel = rs.getString("required_level");
+                long cnt = rs.getLong("cnt");
+                Map<Long, LevelBest> perSkill = bestLevelByRoleDistrict.computeIfAbsent(rdKey, k -> new HashMap<>());
+                perSkill.put(skillId, pickBetterLevel(perSkill.get(skillId), reqLevel, cnt));
+            }, levelParams.toArray());
+        }
+
+        // Build RoleDemandScope per (role_id, district_id)
+        Map<RoleDistrictKey, RoleDemandScope> scopesByRoleDistrict = new HashMap<>();
+        for (RoleDistrictKey rdKey : neededRoleDistricts) {
+            long postings = postingsMap.getOrDefault(rdKey, 0L);
+            if (postings <= 0L) {
+                scopesByRoleDistrict.put(rdKey, new RoleDemandScope(0L, List.of(), 0.0, Map.of()));
+                continue;
+            }
+            List<SkillShareItem> topSkills = topSkillsByRoleDistrict.getOrDefault(rdKey, List.of());
+            double sumTop = sumTopByRoleDistrict.getOrDefault(rdKey, 0.0);
+            Map<Long, LevelBest> bestMap = bestLevelByRoleDistrict.getOrDefault(rdKey, Map.of());
+            Map<Long, String> typicalLevels = new HashMap<>();
+            for (Map.Entry<Long, LevelBest> e : bestMap.entrySet()) {
+                if (e.getValue() != null) {
+                    typicalLevels.put(e.getKey(), e.getValue().level());
+                }
+            }
+            scopesByRoleDistrict.put(rdKey, new RoleDemandScope(postings, topSkills, sumTop, typicalLevels));
+        }
+
+        // 4. Load all course skills and compute via the single shared alignment builder
+        Map<Long, Map<Long, String>> courseSkillsMap = loadAllCourseSkills();
+        Map<CourseRoleDistrictKey, Double> results = new HashMap<>(targets.size());
+        for (CourseRoleDistrictKey target : targets) {
+            RoleDistrictKey rdKey = new RoleDistrictKey(target.roleId(), target.districtId());
+            RoleDemandScope demandScope = scopesByRoleDistrict.getOrDefault(
+                rdKey,
+                new RoleDemandScope(0L, List.of(), 0.0, Map.of())
+            );
+            AlignmentScopeParams scopeParams = new AlignmentScopeParams(
+                target.roleId(),
+                null,
+                target.districtId(),
+                defaultWindowMonths,
+                defaultTopNSkills
+            );
+            CourseAlignmentResponse resp = buildCourseAlignmentResponse(
+                target.courseId(),
+                null,
+                scopeParams,
+                true,
+                demandScope,
+                courseSkillsMap.getOrDefault(target.courseId(), Map.of())
+            );
+            results.put(target, resp.coverageScore());
+        }
+        return results;
+    }
+
+    private Map<Long, Map<Long, String>> loadAllCourseSkills() {
+        Map<Long, Map<Long, String>> courseSkillsMap = new HashMap<>();
+        jdbcTemplate.query(
+            "SELECT course_id, skill_id, taught_level FROM course_skill",
+            rs -> {
+                long cId = rs.getLong("course_id");
+                long sId = rs.getLong("skill_id");
+                String taughtLevel = rs.getString("taught_level");
+                courseSkillsMap.computeIfAbsent(cId, k -> new HashMap<>()).put(sId, taughtLevel);
+            }
+        );
+        return courseSkillsMap;
     }
 
     private AlignmentScopeParams validateRoleAndScope(
@@ -232,13 +493,15 @@ public class CourseService {
         );
 
         if (latestMonth == null) {
-            return new RoleDemandScope(0L, List.of(), 0.0);
+            return new RoleDemandScope(0L, List.of(), 0.0, Map.of());
         }
 
         YearMonth latest = YearMonth.parse(latestMonth);
         YearMonth start = latest.minusMonths(scope.effectiveWindow() - 1);
         String fromMonth = start.toString();
         String toMonth = latest.toString();
+        Date fromDate = Date.valueOf(start.atDay(1));
+        Date toDate = Date.valueOf(latest.atEndOfMonth());
 
         // Calculate total postings of role in scope (Rule 5: MAX(postings_total) grouped by cell, then sum)
         String totalPostingsSql;
@@ -270,7 +533,7 @@ public class CourseService {
         long postingsInScope = (postingsInScopeObj != null) ? postingsInScopeObj : 0L;
 
         if (postingsInScope <= 0L) {
-            return new RoleDemandScope(0L, List.of(), 0.0);
+            return new RoleDemandScope(0L, List.of(), 0.0, Map.of());
         }
 
         // Skill postings in scope
@@ -322,7 +585,50 @@ public class CourseService {
             .mapToDouble(SkillShareItem::demandShare)
             .sum();
 
-        return new RoleDemandScope(postingsInScope, topSkills, sumTopDemandShare);
+        // Typical required_level per skill in the same scope and window (tie: lower level)
+        Map<Long, LevelBest> bestLevelMap = new HashMap<>();
+        if (!topSkills.isEmpty()) {
+            String levelSql;
+            List<Object> levelParams = new ArrayList<>();
+            if (scope.districtId() != null) {
+                levelSql = "SELECT ps.skill_id, ps.required_level, COUNT(*) AS cnt " +
+                    "FROM posting_skill ps " +
+                    "JOIN job_posting jp ON jp.id = ps.posting_id " +
+                    "WHERE jp.role_id = ? AND jp.district_id = ? AND jp.posted_on >= ? AND jp.posted_on <= ? " +
+                    "AND ps.required_level IS NOT NULL " +
+                    "GROUP BY ps.skill_id, ps.required_level";
+                levelParams.add(scope.roleId());
+                levelParams.add(scope.districtId());
+                levelParams.add(fromDate);
+                levelParams.add(toDate);
+            } else {
+                levelSql = "SELECT ps.skill_id, ps.required_level, COUNT(*) AS cnt " +
+                    "FROM posting_skill ps " +
+                    "JOIN job_posting jp ON jp.id = ps.posting_id " +
+                    "WHERE jp.role_id = ? AND jp.posted_on >= ? AND jp.posted_on <= ? " +
+                    "AND ps.required_level IS NOT NULL " +
+                    "GROUP BY ps.skill_id, ps.required_level";
+                levelParams.add(scope.roleId());
+                levelParams.add(fromDate);
+                levelParams.add(toDate);
+            }
+
+            jdbcTemplate.query(levelSql, rs -> {
+                long skillId = rs.getLong("skill_id");
+                String reqLevel = rs.getString("required_level");
+                long cnt = rs.getLong("cnt");
+                bestLevelMap.put(skillId, pickBetterLevel(bestLevelMap.get(skillId), reqLevel, cnt));
+            }, levelParams.toArray());
+        }
+
+        Map<Long, String> typicalRequiredLevels = new HashMap<>();
+        for (Map.Entry<Long, LevelBest> e : bestLevelMap.entrySet()) {
+            if (e.getValue() != null) {
+                typicalRequiredLevels.put(e.getKey(), e.getValue().level());
+            }
+        }
+
+        return new RoleDemandScope(postingsInScope, topSkills, sumTopDemandShare, typicalRequiredLevels);
     }
 
     private CourseAlignmentResponse buildCourseAlignmentResponse(
@@ -331,7 +637,7 @@ public class CourseService {
         AlignmentScopeParams scope,
         boolean roleLinkedToCourse,
         RoleDemandScope demandScope,
-        Set<Long> courseSkillIds
+        Map<Long, String> courseSkillLevels
     ) {
         if (demandScope.postingsInScope() <= 0L) {
             return new CourseAlignmentResponse(
@@ -345,10 +651,39 @@ public class CourseService {
         List<SkillShareItem> missingSkills = new ArrayList<>();
 
         for (SkillShareItem item : demandScope.topSkills()) {
-            if (courseSkillIds.contains(item.skillId())) {
-                coveredSkills.add(item);
+            String requiredLevel = demandScope.typicalRequiredLevels().get(item.skillId());
+            boolean isTaught = courseSkillLevels.containsKey(item.skillId());
+            String taughtLevel = isTaught ? courseSkillLevels.get(item.skillId()) : null;
+
+            if (isTaught) {
+                if (isLevelMet(taughtLevel, requiredLevel)) {
+                    coveredSkills.add(new SkillShareItem(
+                        item.skillId(),
+                        item.name(),
+                        item.demandShare(),
+                        taughtLevel,
+                        requiredLevel,
+                        false
+                    ));
+                } else {
+                    missingSkills.add(new SkillShareItem(
+                        item.skillId(),
+                        item.name(),
+                        item.demandShare(),
+                        taughtLevel,
+                        requiredLevel,
+                        true
+                    ));
+                }
             } else {
-                missingSkills.add(item);
+                missingSkills.add(new SkillShareItem(
+                    item.skillId(),
+                    item.name(),
+                    item.demandShare(),
+                    null,
+                    requiredLevel,
+                    false
+                ));
             }
         }
 
